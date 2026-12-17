@@ -7,6 +7,8 @@ A mobile-friendly web app for checking whether the new radiology department is r
 - **Overview**: go / not-yet verdict based on the 398 must-have items, progress per area, open problems.
 - **Checklist**: all 544 items, searchable and filterable by area, status and Must/Should. Tap an item to set its status (Not checked, Ready, Problem, Not needed), record who fixes a problem and by when, and add comments.
 - **Problems**: everything marked Problem, plus must-have items still unchecked per area.
+- **Risks**: a colour-coded 5×5 risk matrix (impact × likelihood) of every open checklist item and team finding, plus the risk register of team findings. Each checklist item has a "possible risk if not met", an impact rating and a suggested department to follow up.
+- **General comments per area**: choose an area in the Checklist to see and add comments about that area as a whole.
 - **Activity**: who changed what, and when.
 - **Team** (admin only): approve people who request access and set their role.
 - Export the whole checklist to CSV from the Overview page or the account menu.
@@ -34,6 +36,8 @@ Data in Firestore:
 
 - `rt_items/{id}`: one checklist item (area, category, level, item, expected, status, checked_by, date_checked, fix_owner, fix_due)
 - `rt_items/{id}/comments/{commentId}`
+- `rt_risks/{id}` (+ `comments`): team findings in the risk register
+- `rt_areas/{areaKey}/comments/{id}`: general comments per area
 - `rt_activity/{id}`: change log
 - `rt_users/{uid}`: name, email, role
 

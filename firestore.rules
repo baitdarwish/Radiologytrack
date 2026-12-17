@@ -102,13 +102,33 @@ service cloud.firestore {
       allow read: if rtViewer();
       allow create, delete: if rtAdmin();
       allow update: if rtAdmin() || (rtEditor() && rtOnlyChanges(
-        ['status', 'checked_by', 'date_checked', 'fix_owner', 'fix_due', 'updatedAt', 'updatedBy']));
+        ['status', 'checked_by', 'date_checked', 'fix_owner', 'fix_due', 'impact', 'likelihood', 'dept', 'updatedAt', 'updatedBy']));
 
       match /comments/{cid} {
         allow read: if rtViewer();
         allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;
         allow delete: if rtAdmin();
       }
+    }
+
+    // Risk register: team findings with their own impact x likelihood score.
+    match /rt_risks/{rid} {
+      allow read: if rtViewer();
+      allow create, update: if rtEditor();
+      allow delete: if rtAdmin();
+
+      match /comments/{cid} {
+        allow read: if rtViewer();
+        allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;
+        allow delete: if rtAdmin();
+      }
+    }
+
+    // General comments per area (e.g. "CT scanner 1").
+    match /rt_areas/{area}/comments/{cid} {
+      allow read: if rtViewer();
+      allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;
+      allow delete: if rtAdmin();
     }
 
     match /rt_activity/{aid} {

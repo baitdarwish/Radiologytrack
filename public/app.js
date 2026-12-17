@@ -18,10 +18,30 @@ const STATUSES = ['Not checked', 'Ready', 'Problem', 'Not needed'];
 const ROLES = { admin: 'Admin', editor: 'Editor', viewer: 'Viewer', pending: 'Waiting for approval', disabled: 'No access' };
 const DONE = new Set(['Ready', 'Not needed']);
 
+/* Risk scoring: score = impact (1-5) x likelihood (1-5). */
+const IMPACT = ['', 'Minimal', 'Minor', 'Moderate', 'Major', 'Severe'];
+const LIKELIHOOD = ['', 'Rare', 'Unlikely', 'Possible', 'Likely', 'Almost certain'];
+const DEFAULT_LIK = { Ready: 1, 'Not needed': 1, 'Not checked': 3, Problem: 4 };
+const BANDS = ['Critical', 'High', 'Medium', 'Low'];
+const FINDING_STATUSES = ['Open', 'In progress', 'Resolved'];
+const RATING_DEFAULTS = { Critical: [5, 4], High: [4, 4], Medium: [3, 3], Low: [2, 2] };
+const band = (score) => (score >= 20 ? 'Critical' : score >= 10 ? 'High' : score >= 5 ? 'Medium' : 'Low');
+const itemLik = (i) => i.likelihood || DEFAULT_LIK[i.status] || 3;
+const itemImpact = (i) => i.impact || 3;
+const itemScore = (i) => itemImpact(i) * itemLik(i);
+const itemOpen = (i) => !DONE.has(i.status);
+const findingOpen = (f) => f.status !== 'Resolved';
+const findingScore = (f) => (f.impact || 3) * (f.likelihood || 3);
+function riskChip(score, label) {
+  const b = band(score);
+  return `<span class="tag risk risk-${b}" title="Risk score ${score} (${b})">${label ?? b} · ${score}</span>`;
+}
+const areaKey = (a) => a.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
 const state = {
   user: null, profile: null,
-  items: [], itemsLoaded: false, activity: [], users: [],
-  filters: { q: '', area: 'All', status: 'All', level: 'All' },
+  items: [], itemsLoaded: false, activity: [], users: [], findings: [], riskCell: null,
+  filters: { q: '', area: 'All', status: 'All', level: 'All', risk: 'All' },
   unsub: [], authMode: 'signin', menuOpen: false,
 };
 
@@ -79,6 +99,7 @@ const ICONS = {
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
   list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></svg>',
   alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/><path d="M12 8v5M12 16h.01"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
@@ -204,6 +225,12 @@ function startData() {
     state.itemsLoaded = true;
     route(true);
   }, (e) => toast(friendlyError(e))));
+  state.unsub.push(onSnapshot(collection(db, 'rt_risks'), (snap) => {
+    state.findings = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => findingScore(b) - findingScore(a) || (a.fid || a.id).localeCompare(b.fid || b.id));
+    const pg = currentRoute().page;
+    if (pg === 'risks' || pg === 'home') route(true);
+    if (openFindingId) refreshFindingSheet();
+  }, () => {}));
   state.unsub.push(onSnapshot(query(collection(db, 'rt_activity'), orderBy('at', 'desc'), limit(150)), (snap) => {
     state.activity = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (currentRoute().page === 'activity') route(true);
@@ -230,6 +257,7 @@ function navLinks() {
   const items = [
     ['home', 'Overview', ICONS.home],
     ['checklist', 'Checklist', ICONS.list],
+    ['risks', 'Risks', ICONS.shield],
     ['problems', 'Problems', ICONS.alert],
     ['activity', 'Activity', ICONS.clock],
   ];
@@ -309,6 +337,7 @@ function route(dataChanged = false) {
   else if (page === 'checklist') { viewChecklist(main, keepScroll); }
   else if (page === 'problems') main.innerHTML = viewProblems();
   else if (page === 'activity') main.innerHTML = viewActivity();
+  else if (page === 'risks') main.innerHTML = viewRisks();
   else if (page === 'team' && isAdmin()) main.innerHTML = viewTeam();
   else { location.hash = '#/home'; return; }
   bindCommon(main);
@@ -322,7 +351,7 @@ function route(dataChanged = false) {
 function bindCommon(root) {
   root.querySelectorAll('[data-item]').forEach((el) => el.addEventListener('click', () => openItem(el.dataset.item)));
   root.querySelectorAll('[data-area]').forEach((el) => el.addEventListener('click', () => {
-    state.filters = { q: '', area: el.dataset.area, status: el.dataset.status || 'All', level: el.dataset.level || 'All' };
+    state.filters = { q: '', area: el.dataset.area, status: el.dataset.status || 'All', level: el.dataset.level || 'All', risk: 'All' };
     location.hash = '#/checklist';
   }));
   $('#import-btn', root)?.addEventListener('click', importSeed);
@@ -331,6 +360,19 @@ function bindCommon(root) {
     catch (e) { toast(friendlyError(e)); }
   }));
   $('#csv-btn', root)?.addEventListener('click', exportCsv);
+  $('#risk-load-btn', root)?.addEventListener('click', loadRiskData);
+  $('#new-finding', root)?.addEventListener('click', () => openFinding(null));
+  root.querySelectorAll('[data-finding]').forEach((el) => el.addEventListener('click', () => openFinding(el.dataset.finding)));
+  root.querySelectorAll('[data-cell]').forEach((el) => el.addEventListener('click', () => {
+    const [l, i] = el.dataset.cell.split(',').map(Number);
+    state.riskCell = state.riskCell && state.riskCell.l === l && state.riskCell.i === i ? null : { l, i };
+    route(true);
+    $('#cell-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
+  root.querySelectorAll('[data-band]').forEach((el) => el.addEventListener('click', () => {
+    state.filters = { q: '', area: 'All', status: 'All', level: 'All', risk: el.dataset.band };
+    location.hash = '#/checklist';
+  }));
 }
 
 /* ---------- Stats ---------- */
@@ -385,6 +427,7 @@ function viewHome() {
   </div>
   ${recentProblems.length ? `<div class="section-title">Open problems</div>${recentProblems.map(itemRow).join('')}
     ${s.problem > 5 ? `<a class="btn small" href="#/problems">See all ${s.problem} problems</a>` : ''}` : ''}
+  ${riskSummaryCard()}
   <div class="section-title">By area</div>
   <div class="grid areas">
     ${areas().map(([area, its]) => {
@@ -404,7 +447,7 @@ function itemRow(i) {
     <span class="dot"></span>
     <span class="body"><span class="title">${esc(i.item)}</span>
       <span class="sub"><span>${esc(i.id)}</span><span class="tag ${i.level === 'Must' ? 'must' : 'should'}">${esc(i.level)}</span>
-      <span class="tag status">${esc(i.status)}</span>${i.checked_by ? `<span>${esc(i.checked_by)} · ${esc(i.date_checked || '')}</span>` : ''}
+      <span class="tag status">${esc(i.status)}</span>${itemOpen(i) ? riskChip(itemScore(i)) : ''}${i.checked_by ? `<span>${esc(i.checked_by)} · ${esc(i.date_checked || '')}</span>` : ''}
       ${i.status === 'Problem' && i.fix_owner ? `<span>Fix: ${esc(i.fix_owner)}${i.fix_due ? ' by ' + esc(fmtDate(i.fix_due)) : ''}</span>` : ''}</span>
     </span></button>`;
 }
@@ -416,7 +459,8 @@ function filtered() {
     (f.area === 'All' || i.area === f.area) &&
     (f.status === 'All' || i.status === f.status) &&
     (f.level === 'All' || i.level === f.level) &&
-    (!q || `${i.id} ${i.item} ${i.expected} ${i.category} ${i.checked_by || ''} ${i.fix_owner || ''}`.toLowerCase().includes(q)));
+    (f.risk === 'All' || (itemOpen(i) && band(itemScore(i)) === f.risk)) &&
+    (!q || `${i.id} ${i.item} ${i.expected} ${i.category} ${i.checked_by || ''} ${i.fix_owner || ''} ${i.risk || ''} ${i.dept || ''}`.toLowerCase().includes(q)));
 }
 
 function viewChecklist(main, keep) {
@@ -431,9 +475,11 @@ function viewChecklist(main, keep) {
       <div class="chips" id="status-chips">${['All', ...STATUSES].map((s) => `<button class="chip ${f.status === s ? 'on' : ''}" data-s="${esc(s)}">${esc(s)}</button>`).join('')}</div>
       <div class="filters-row">
         <select class="input" id="f-area">${areaNames.map((a) => `<option ${f.area === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+        <select class="input" id="f-risk">${['All', ...BANDS].map((b) => `<option value="${b}" ${f.risk === b ? 'selected' : ''}>${b === 'All' ? 'Any risk level' : b + ' risk (open)'}</option>`).join('')}</select>
         <select class="input" id="f-level">${['All', 'Must', 'Should'].map((l) => `<option value="${l}" ${f.level === l ? 'selected' : ''}>${l === 'All' ? 'Must + Should' : l + ' only'}</option>`).join('')}</select>
       </div>
     </div>
+    <div id="area-notes"></div>
     <div class="count-line" id="cl-count"></div>
     <div id="cl-list"></div>`;
     $('#q').addEventListener('input', (e) => { f.q = e.target.value; drawList(); });
@@ -443,8 +489,11 @@ function viewChecklist(main, keep) {
     });
     $('#f-area').addEventListener('change', (e) => { f.area = e.target.value; drawList(); });
     $('#f-level').addEventListener('change', (e) => { f.level = e.target.value; drawList(); });
+    $('#f-risk').addEventListener('change', (e) => { f.risk = e.target.value; drawList(); });
+    $('#f-area').addEventListener('change', () => drawAreaNotes());
   }
   drawList();
+  drawAreaNotes();
 }
 
 function drawList() {
@@ -513,6 +562,7 @@ let commentUnsub = null;
 function closeSheet() {
   $('#sheet-root').innerHTML = '';
   sessionStorage.removeItem('openItem');
+  openFindingId = null;
   if (commentUnsub) { commentUnsub(); commentUnsub = null; }
   document.body.style.overflow = '';
 }
@@ -534,6 +584,16 @@ function openItem(id) {
       <button class="close" aria-label="Close">✕</button>
     </div>
     <div class="expected"><b>What ready looks like</b>${esc(it.expected)}</div>
+    ${it.risk ? `<div class="expected risk-box risk-${band(itemScore(it))}"><b>Possible risk if not met</b>${esc(it.risk)}</div>` : ''}
+    <div class="risk-grid">
+      <div class="field"><label for="imp">Impact</label><select class="input" id="imp" ${editable ? '' : 'disabled'}>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${itemImpact(it) === n ? 'selected' : ''}>${n} · ${IMPACT[n]}</option>`).join('')}</select></div>
+      <div class="field"><label for="lik" id="lik-label">Likelihood${it.likelihood ? '' : ' (from status)'}</label><select class="input" id="lik" ${editable ? '' : 'disabled'}>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${itemLik(it) === n ? 'selected' : ''}>${n} · ${LIKELIHOOD[n]}</option>`).join('')}</select></div>
+      <div class="field"><label>Risk score</label><div id="score-box" class="score-box">${itemOpen(it) ? riskChip(itemScore(it)) : '<span class="tag status st-Ready">Closed</span>'}</div></div>
+    </div>
+    <div class="field"><label for="dept">Suggested department to follow up</label>
+      <div class="dept-row"><input class="input" id="dept" list="dept-list" value="${esc(it.dept || '')}" ${editable ? '' : 'disabled'} placeholder="e.g. Biomedical Engineering">
+      ${editable ? '<button class="btn small" id="save-dept">Save</button>' : ''}</div>
+      ${deptDatalist()}</div>
     <div class="field"><label>Status</label>
       <div class="seg">${STATUSES.map((s) => `<button class="${stCls(s)} ${it.status === s ? 'on' : ''}" data-st="${esc(s)}" ${editable ? '' : 'disabled'}>${esc(s)}</button>`).join('')}</div>
     </div>
@@ -556,6 +616,9 @@ function openItem(id) {
 
   if (editable) {
     root.querySelectorAll('[data-st]').forEach((b) => b.addEventListener('click', () => setStatus(it, b.dataset.st)));
+    $('#imp').addEventListener('change', (e) => saveRisk(it, { impact: Number(e.target.value) }));
+    $('#lik').addEventListener('change', (e) => saveRisk(it, { likelihood: Number(e.target.value) }));
+    $('#save-dept').addEventListener('click', () => saveRisk(it, { dept: $('#dept').value.trim() || null }, 'set follow-up department to ' + ($('#dept').value.trim() || 'none')));
     $('#save-fix')?.addEventListener('click', () => saveFix(it));
     $('#comment-form').addEventListener('submit', (e) => { e.preventDefault(); addComment(it); });
   }
@@ -582,7 +645,7 @@ async function logActivity(it, text) {
 
 async function setStatus(it, status) {
   if (status === it.status) return;
-  const patch = { status, updatedAt: serverTimestamp(), updatedBy: state.user.uid };
+  const patch = { status, likelihood: null, updatedAt: serverTimestamp(), updatedBy: state.user.uid };
   if (status === 'Not checked') { patch.checked_by = null; patch.date_checked = null; }
   else { patch.checked_by = displayName(); patch.date_checked = nowStamp(); }
   try {
@@ -591,6 +654,7 @@ async function setStatus(it, status) {
     Object.assign(it, patch);
     document.querySelectorAll('.seg [data-st]').forEach((b) => b.classList.toggle('on', b.dataset.st === status));
     $('#fix-box')?.classList.toggle('hidden', status !== 'Problem');
+    updateScoreBox(it);
     $('#checked-line').innerHTML = patch.checked_by ? `Last checked by <b>${esc(patch.checked_by)}</b> on ${esc(patch.date_checked)}` : 'Not checked yet';
     toast(`${it.id}: ${status}`);
   } catch (e) { toast(friendlyError(e)); }
@@ -637,6 +701,7 @@ async function importSeed() {
       await b.commit();
       btn.textContent = `Loading… ${Math.min(k + 400, ops.length)}/${ops.length}`;
     }
+    for (const f of seed.findings || []) await setDoc(doc(db, 'rt_risks', f.fid), findingFromSeed(f));
     await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `loaded the checklist (${seed.items.length} items)`, at: serverTimestamp() });
     toast(`Loaded ${seed.items.length} items`);
   } catch (e) {
@@ -646,12 +711,311 @@ async function importSeed() {
 }
 
 function exportCsv() {
-  const cols = ['id', 'area', 'category', 'level', 'item', 'expected', 'status', 'checked_by', 'date_checked', 'fix_owner', 'fix_due'];
+  const cols = ['id', 'area', 'category', 'level', 'item', 'expected', 'status', 'checked_by', 'date_checked', 'fix_owner', 'fix_due', 'risk', 'impact', 'likelihood', 'risk_score', 'risk_level', 'dept'];
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const csv = [cols.join(','), ...state.items.map((i) => cols.map((c) => q(i[c])).join(','))].join('\r\n');
+  const row = (i) => ({ ...i, impact: itemImpact(i), likelihood: itemLik(i), risk_score: itemOpen(i) ? itemScore(i) : '', risk_level: itemOpen(i) ? band(itemScore(i)) : 'Closed' });
+  const csv = [cols.join(','), ...state.items.map((i) => { const r = row(i); return cols.map((c) => q(r[c])).join(','); })].join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
   a.download = `radiology-readiness-${new Date().toISOString().slice(0, 10)}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ---------- Risks ---------- */
+const DEPTS = ['Biomedical Engineering', 'IT / PACS team', 'IT / PACS team (telecom)', 'Medical Physics & Radiation Protection', 'Facilities & Engineering',
+  'Facilities & Engineering (medical gases)', 'Infection Prevention & Control', 'Pharmacy', 'Nursing', 'Supply Chain', 'Radiology Management', 'Radiologists',
+  'Quality & Patient Safety', 'Safety & Security', 'Training & Education', 'Housekeeping', 'Occupational Health', 'Hospital administration'];
+function deptDatalist() {
+  const all = new Set(DEPTS);
+  state.items.forEach((i) => i.dept && all.add(i.dept));
+  return `<datalist id="dept-list">${[...all].sort().map((d) => `<option value="${esc(d)}">`).join('')}</datalist>`;
+}
+
+function riskCounts() {
+  const c = { Critical: 0, High: 0, Medium: 0, Low: 0 };
+  state.items.filter(itemOpen).forEach((i) => c[band(itemScore(i))]++);
+  const f = { Critical: 0, High: 0, Medium: 0, Low: 0 };
+  state.findings.filter(findingOpen).forEach((x) => f[band(findingScore(x))]++);
+  return { c, f };
+}
+
+function riskSummaryCard() {
+  const { c, f } = riskCounts();
+  const openF = state.findings.filter(findingOpen).length;
+  return `<div class="section-title">Open risks</div>
+  <div class="grid kpis">
+    ${BANDS.map((b) => `<button class="card kpi risk-kpi risk-${b}" data-band="${b}"><div class="label">${b}</div><div class="value">${c[b]}</div><div class="meta-line">checklist items${f[b] ? ` · ${f[b]} finding${f[b] > 1 ? 's' : ''}` : ''}</div></button>`).join('')}
+  </div>
+  ${openF ? `<a class="btn small" href="#/risks" style="margin-top:10px">${openF} open team finding${openF > 1 ? 's' : ''} · see risk matrix</a>` : ''}`;
+}
+
+function viewRisks() {
+  if (!state.itemsLoaded) return '<div class="boot" style="min-height:40vh"><div class="spinner"></div></div>';
+  const needsData = isAdmin() && state.items.length && (state.items.some((i) => !i.risk) || !state.findings.length);
+  const openItems = state.items.filter(itemOpen);
+  const openFindings = state.findings.filter(findingOpen);
+  const cell = (l, i) => ({
+    items: openItems.filter((x) => itemLik(x) === l && itemImpact(x) === i),
+    finds: openFindings.filter((x) => (x.likelihood || 3) === l && (x.impact || 3) === i),
+  });
+  let grid = '<div class="matrix"><div class="mx-ylab">Likelihood</div><div class="mx">';
+  for (let l = 5; l >= 1; l--) {
+    grid += `<div class="mx-rowlab"><b>${l}</b><span>${LIKELIHOOD[l]}</span></div>`;
+    for (let i = 1; i <= 5; i++) {
+      const c = cell(l, i);
+      const n = c.items.length + c.finds.length;
+      const sel = state.riskCell && state.riskCell.l === l && state.riskCell.i === i;
+      grid += `<button class="mx-cell risk-${band(l * i)} ${n ? '' : 'empty'} ${sel ? 'sel' : ''}" data-cell="${l},${i}" title="Likelihood ${l} × Impact ${i} = ${l * i}">
+        <span class="mx-n">${n || ''}</span>${c.finds.length ? `<span class="mx-f">${c.finds.length} finding${c.finds.length > 1 ? 's' : ''}</span>` : ''}</button>`;
+    }
+  }
+  grid += '<div></div>' + [1, 2, 3, 4, 5].map((i) => `<div class="mx-collab"><b>${i}</b><span>${IMPACT[i]}</span></div>`).join('');
+  grid += '</div><div class="mx-xlab">Impact</div></div>';
+
+  let cellList = '';
+  if (state.riskCell) {
+    const { l, i } = state.riskCell;
+    const c = cell(l, i);
+    cellList = `<div id="cell-list"><div class="section-title">Likelihood ${l} (${LIKELIHOOD[l]}) × Impact ${i} (${IMPACT[i]}) = ${l * i} · ${band(l * i)}</div>
+      ${c.finds.map(findingRow).join('')}${c.items.map(itemRow).join('') || (c.finds.length ? '' : '<div class="card empty">Nothing open in this cell.</div>')}</div>`;
+  }
+
+  return `
+  <div class="page-head"><div><h1>Risks</h1><p>Open checklist items and team findings, scored by impact × likelihood</p></div>
+    ${canEdit() ? '<button class="btn small primary" id="new-finding">+ Add finding</button>' : ''}</div>
+  ${needsData ? `<div class="notice">The risk assessment (possible risk, impact and suggested department for every item, plus the 13 team findings) is not loaded yet.
+    <div style="margin-top:8px"><button class="btn small primary" id="risk-load-btn">Load risk assessment</button></div></div>` : ''}
+  <div class="card">
+    ${grid}
+    <div class="legend">${BANDS.map((b) => `<span><i class="risk-${b}"></i>${b} ${b === 'Critical' ? '20–25' : b === 'High' ? '10–16' : b === 'Medium' ? '5–9' : '1–4'}</span>`).join('')}</div>
+    <div class="meta-line" style="margin-top:8px">Tap a square to list what is in it. Likelihood for checklist items follows their status (Problem = Likely, Not checked = Possible) unless someone changes it. Ready and Not needed items are closed and leave the matrix.</div>
+  </div>
+  ${cellList}
+  <div class="section-title">Team findings (${state.findings.length})</div>
+  ${state.findings.length ? state.findings.map(findingRow).join('') : '<div class="card empty">No findings recorded yet.</div>'}`;
+}
+
+function findingRow(f) {
+  const open = findingOpen(f);
+  return `<button class="item finding" data-finding="${esc(f.id)}">
+    <span class="dot risk-dot risk-${open ? band(findingScore(f)) : 'Low'}"></span>
+    <span class="body"><span class="title">${esc(f.title)}</span>
+      <span class="sub" style="display:block;margin-top:4px">${esc(f.finding)}</span>
+      <span class="sub">${f.rating ? `<span class="tag risk risk-${esc(f.rating)}">Team rating: ${esc(f.rating)}</span>` : ''}
+      ${open ? riskChip(findingScore(f), 'Score') : ''}<span class="tag status ${f.status === 'Resolved' ? 'st-Ready' : f.status === 'In progress' ? 'st-Not-needed' : 'st-Problem'}">${esc(f.status || 'Open')}</span>
+      ${f.dept ? `<span>Follow up: ${esc(f.dept)}</span>` : ''}${(f.items || []).length ? `<span>${f.items.length} linked item${f.items.length > 1 ? 's' : ''}</span>` : ''}</span>
+    </span></button>`;
+}
+
+function updateScoreBox(it) {
+  const box = $('#score-box');
+  if (box) box.innerHTML = itemOpen(it) ? riskChip(itemScore(it)) : '<span class="tag status st-Ready">Closed</span>';
+  const lik = $('#lik');
+  if (lik) lik.value = String(itemLik(it));
+  const lab = $('#lik-label');
+  if (lab) lab.textContent = it.likelihood ? 'Likelihood' : 'Likelihood (from status)';
+}
+
+async function saveRisk(it, patch, label) {
+  try {
+    await updateDoc(doc(db, 'rt_items', it.id), { ...patch, updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+    Object.assign(it, patch);
+    updateScoreBox(it);
+    const what = label || Object.entries(patch).map(([k, v]) => `${k} to ${k === 'impact' ? `${v} (${IMPACT[v]})` : k === 'likelihood' ? `${v} (${LIKELIHOOD[v]})` : v}`).join(', ');
+    logActivity(it, 'set ' + what.replace(/^set /, ''));
+    toast('Saved');
+  } catch (e) { toast(friendlyError(e)); }
+}
+
+function findingFromSeed(f) {
+  const [impact, likelihood] = RATING_DEFAULTS[f.rating] || [3, 3];
+  return { fid: f.fid, title: f.title, finding: f.finding, rating: f.rating, impact, likelihood, status: 'Open', dept: f.dept || null,
+    owner: null, due: null, items: f.items || [], raisedBy: 'Team review, 17 Dec 2026', uid: state.user.uid, createdAt: serverTimestamp() };
+}
+
+async function loadRiskData() {
+  const btn = $('#risk-load-btn');
+  btn.disabled = true; btn.textContent = 'Loading…';
+  try {
+    const seed = await (await fetch('data/seed.json', { cache: 'no-store' })).json();
+    const byId = new Map(state.items.map((i) => [i.id, i]));
+    const ops = [];
+    for (const s of seed.items) {
+      const cur = byId.get(s.id);
+      if (!cur) continue;
+      const patch = {};
+      if (!cur.risk) patch.risk = s.risk;
+      if (!cur.impact) patch.impact = s.impact;
+      if (!cur.dept) patch.dept = s.dept;
+      if (Object.keys(patch).length) ops.push([doc(db, 'rt_items', s.id), patch]);
+    }
+    for (let k = 0; k < ops.length; k += 400) {
+      const b = writeBatch(db);
+      ops.slice(k, k + 400).forEach(([ref, data]) => b.update(ref, data));
+      await b.commit();
+    }
+    const have = new Set(state.findings.map((f) => f.fid || f.id));
+    let added = 0;
+    for (const f of seed.findings || []) if (!have.has(f.fid)) { await setDoc(doc(db, 'rt_risks', f.fid), findingFromSeed(f)); added++; }
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `loaded the risk assessment (${ops.length} items updated, ${added} findings added)`, at: serverTimestamp() });
+    toast(`Risk data loaded: ${ops.length} items, ${added} findings`);
+  } catch (e) {
+    toast(friendlyError(e));
+    btn.disabled = false; btn.textContent = 'Load risk assessment';
+  }
+}
+
+/* ---------- Finding sheet ---------- */
+let openFindingId = null;
+function refreshFindingSheet() {
+  // Only refresh read-only bits to avoid clobbering what someone is typing.
+  const f = state.findings.find((x) => x.id === openFindingId);
+  const box = $('#f-score');
+  if (f && box) box.innerHTML = findingOpen(f) ? riskChip(findingScore(f)) : '<span class="tag status st-Ready">Resolved</span>';
+}
+
+function openFinding(id) {
+  const f = id ? state.findings.find((x) => x.id === id) : null;
+  if (id && !f) return;
+  const isNew = !f;
+  const editable = canEdit();
+  const v = f || { title: '', finding: '', rating: 'High', impact: 4, likelihood: 4, status: 'Open', dept: '', owner: '', due: '', items: [] };
+  openFindingId = id;
+  document.body.style.overflow = 'hidden';
+  const root = $('#sheet-root');
+  const sel = (idn, opts, cur, lab) => `<select class="input" id="${idn}" ${editable ? '' : 'disabled'}>${opts.map((o) => `<option value="${esc(o[0])}" ${String(cur) === String(o[0]) ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>`;
+  const linked = (v.items || []).map((iid) => state.items.find((i) => i.id === iid)).filter(Boolean);
+  root.innerHTML = `
+  <div class="sheet-backdrop"></div>
+  <div class="sheet" role="dialog" aria-modal="true">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <div><div class="meta-line">${isNew ? 'New finding' : `Finding ${esc(f.fid || '')}${f.raisedBy ? ' · ' + esc(f.raisedBy) : ''}`}</div>
+      <h2>${isNew ? 'Add a finding' : esc(f.title)}</h2></div>
+      <button class="close" aria-label="Close">✕</button>
+    </div>
+    <div class="field"><label for="f-title">Area / topic</label><input class="input" id="f-title" value="${esc(v.title)}" ${editable ? '' : 'disabled'} placeholder="e.g. Oxygen supply"></div>
+    <div class="field"><label for="f-text">Finding</label><textarea class="input" id="f-text" ${editable ? '' : 'disabled'} placeholder="What was found">${esc(v.finding)}</textarea></div>
+    <div class="risk-grid">
+      <div class="field"><label for="f-rating">Team rating</label>${sel('f-rating', BANDS.map((b) => [b, b]), v.rating)}</div>
+      <div class="field"><label for="f-status">Status</label>${sel('f-status', FINDING_STATUSES.map((s) => [s, s]), v.status || 'Open')}</div>
+      <div class="field"><label>Risk score</label><div id="f-score" class="score-box">${findingOpen(v) ? riskChip(findingScore(v)) : '<span class="tag status st-Ready">Resolved</span>'}</div></div>
+    </div>
+    <div class="two">
+      <div class="field"><label for="f-imp">Impact</label>${sel('f-imp', [1, 2, 3, 4, 5].map((n) => [n, `${n} · ${IMPACT[n]}`]), v.impact || 3)}</div>
+      <div class="field"><label for="f-lik">Likelihood</label>${sel('f-lik', [1, 2, 3, 4, 5].map((n) => [n, `${n} · ${LIKELIHOOD[n]}`]), v.likelihood || 3)}</div>
+    </div>
+    <div class="field"><label for="f-dept">Suggested department to follow up</label><input class="input" id="f-dept" list="dept-list" value="${esc(v.dept || '')}" ${editable ? '' : 'disabled'}>${deptDatalist()}</div>
+    <div class="two">
+      <div class="field"><label for="f-owner">Person responsible</label><input class="input" id="f-owner" value="${esc(v.owner || '')}" ${editable ? '' : 'disabled'}></div>
+      <div class="field"><label for="f-due">Target date</label><input class="input" id="f-due" type="date" value="${esc(v.due || '')}" ${editable ? '' : 'disabled'}></div>
+    </div>
+    ${editable ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="f-save">${isNew ? 'Add finding' : 'Save changes'}</button>
+      ${!isNew && isAdmin() ? '<button class="btn danger" id="f-del">Delete</button>' : ''}</div>` : ''}
+    ${!isNew ? `<div class="section-title" style="margin-top:18px">Linked checklist items (${linked.length})</div>
+      ${linked.length ? linked.map(itemRow).join('') : '<div class="meta-line">No checklist item covers this yet.</div>'}
+      <div class="section-title">Comments</div>
+      <div class="comments" id="comments"><div class="meta-line">Loading…</div></div>
+      ${editable ? `<form class="comment-form" id="comment-form"><textarea class="input" id="comment-text" placeholder="Add a comment" rows="1"></textarea><button class="btn primary" type="submit">Post</button></form>` : ''}` : ''}
+  </div>`;
+  root.querySelector('.sheet-backdrop').addEventListener('click', closeSheet);
+  root.querySelector('.close').addEventListener('click', closeSheet);
+  root.querySelectorAll('[data-item]').forEach((el) => el.addEventListener('click', () => { closeSheet(); openItem(el.dataset.item); }));
+  $('#f-rating')?.addEventListener('change', (e) => {
+    const [imp, lik] = RATING_DEFAULTS[e.target.value];
+    $('#f-imp').value = imp; $('#f-lik').value = lik;
+  });
+  $('#f-save')?.addEventListener('click', async () => {
+    const data = {
+      title: $('#f-title').value.trim(), finding: $('#f-text').value.trim(), rating: $('#f-rating').value, status: $('#f-status').value,
+      impact: Number($('#f-imp').value), likelihood: Number($('#f-lik').value), dept: $('#f-dept').value.trim() || null,
+      owner: $('#f-owner').value.trim() || null, due: $('#f-due').value || null, updatedAt: serverTimestamp(), updatedBy: state.user.uid,
+    };
+    if (!data.title || !data.finding) { toast('Add a topic and the finding'); return; }
+    try {
+      if (isNew) {
+        const ref = await addDoc(collection(db, 'rt_risks'), { ...data, items: [], raisedBy: displayName(), uid: state.user.uid, createdAt: serverTimestamp() });
+        await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `added finding: ${data.title}`, at: serverTimestamp() });
+        closeSheet(); openFinding(ref.id);
+      } else {
+        await updateDoc(doc(db, 'rt_risks', id), data);
+        await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `updated finding: ${data.title} (${data.status})`, at: serverTimestamp() });
+        toast('Finding saved');
+      }
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  $('#f-del')?.addEventListener('click', async () => {
+    if (!confirm('Delete this finding?')) return;
+    try { await deleteDoc(doc(db, 'rt_risks', id)); closeSheet(); toast('Finding deleted'); } catch (e) { toast(friendlyError(e)); }
+  });
+  if (!isNew) {
+    $('#comment-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const ta = $('#comment-text'); const text = ta.value.trim(); if (!text) return;
+      try { await addDoc(collection(db, 'rt_risks', id, 'comments'), { uid: state.user.uid, author: displayName(), text, createdAt: serverTimestamp() }); ta.value = ''; }
+      catch (err) { toast(friendlyError(err)); }
+    });
+    commentUnsub = onSnapshot(query(collection(db, 'rt_risks', id, 'comments'), orderBy('createdAt', 'asc')), (snap) => renderComments(snap, ['rt_risks', id, 'comments']),
+      () => { const box = $('#comments'); if (box) box.innerHTML = '<div class="meta-line">Could not load comments.</div>'; });
+  }
+}
+
+function renderComments(snap, pathParts, boxSel = '#comments') {
+  const box = $(boxSel);
+  if (!box) return;
+  const cs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  box.innerHTML = cs.length ? cs.map((c) => `<div class="comment"><div class="who">${esc(c.author)} · ${esc(c.createdLabel || fmtTime(c.createdAt))}
+    ${isAdmin() ? `<button class="link-btn" style="float:right;font-size:12px;color:var(--muted)" data-del="${esc(c.id)}">Delete</button>` : ''}</div>${esc(c.text)}</div>`).join('')
+    : '<div class="meta-line">No comments yet.</div>';
+  box.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Delete this comment?')) return;
+    try { await deleteDoc(doc(db, ...pathParts, b.dataset.del)); } catch (e) { toast(friendlyError(e)); }
+  }));
+}
+
+/* ---------- Area comments ---------- */
+let areaUnsub = null; let areaSubKey = null; let areaComments = []; let areaOpen = true;
+function drawAreaNotes() {
+  const host = $('#area-notes');
+  const area = state.filters.area;
+  if (!host) return;
+  if (area === 'All') {
+    host.innerHTML = '';
+    if (areaUnsub) { areaUnsub(); areaUnsub = null; areaSubKey = null; }
+    return;
+  }
+  const key = areaKey(area);
+  if (areaSubKey !== key) {
+    if (areaUnsub) areaUnsub();
+    areaSubKey = key; areaComments = [];
+    areaUnsub = onSnapshot(query(collection(db, 'rt_areas', key, 'comments'), orderBy('createdAt', 'asc')), (snap) => {
+      areaComments = snap; paintAreaNotes(area);
+    }, () => {});
+  }
+  paintAreaNotes(area);
+}
+function paintAreaNotes(area) {
+  const host = $('#area-notes');
+  if (!host || state.filters.area !== area) return;
+  const n = areaComments.docs ? areaComments.docs.length : 0;
+  const typing = $('#area-text')?.value || '';
+  host.innerHTML = `<details class="card area-notes" ${areaOpen ? 'open' : ''}>
+    <summary><b>General comments · ${esc(area)}</b> <span class="meta-line">(${n})</span></summary>
+    <div class="comments" id="area-comments"></div>
+    ${canEdit() ? `<form class="comment-form" id="area-form"><textarea class="input" id="area-text" placeholder="Add a general comment about ${esc(area)}" rows="1"></textarea><button class="btn primary" type="submit">Post</button></form>` : ''}
+  </details>`;
+  if (areaComments.docs) renderComments(areaComments, ['rt_areas', areaKey(area), 'comments'], '#area-comments');
+  else $('#area-comments').innerHTML = '<div class="meta-line">Loading…</div>';
+  const ta = $('#area-text'); if (ta) ta.value = typing;
+  host.querySelector('details').addEventListener('toggle', (e) => { areaOpen = e.target.open; });
+  $('#area-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('#area-text').value.trim(); if (!text) return;
+    try {
+      await addDoc(collection(db, 'rt_areas', areaKey(area), 'comments'), { uid: state.user.uid, author: displayName(), area, text, createdAt: serverTimestamp() });
+      $('#area-text').value = '';
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `commented on ${area}`, at: serverTimestamp() });
+    } catch (err) { toast(friendlyError(err)); }
+  });
 }
