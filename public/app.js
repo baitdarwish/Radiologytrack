@@ -5,7 +5,7 @@ import {
   doc, getDoc, setDoc, updateDoc, addDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit,
   serverTimestamp, writeBatch, getDocs,
 } from './fb.js';
-import { firebaseConfig } from './firebase-config.js';
+import { firebaseConfig, ADMIN_EMAIL } from './firebase-config.js';
 
 /* ---------- Setup ---------- */
 const fbApp = initializeApp(firebaseConfig);
@@ -162,18 +162,13 @@ function renderPending() {
 
 /* ---------- Profile bootstrap ---------- */
 async function ensureProfile(user) {
-  const ref = doc(db, 'users', user.uid);
+  const ref = doc(db, 'rt_users', user.uid);
   const snap = await getDoc(ref);
   if (snap.exists()) return;
   const name = state.pendingName || user.displayName || user.email.split('@')[0];
-  const setup = await getDoc(doc(db, 'meta', 'setup'));
   const base = { email: user.email, name, createdAt: serverTimestamp() };
-  if (!setup.exists()) {
-    // First account ever: becomes the admin.
-    const b = writeBatch(db);
-    b.set(doc(db, 'meta', 'setup'), { adminUid: user.uid, createdAt: serverTimestamp() });
-    b.set(ref, { ...base, role: 'admin' });
-    try { await b.commit(); return; } catch (e) { /* someone else got there first */ }
+  if (user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified) {
+    try { await setDoc(ref, { ...base, role: 'admin' }); return; } catch (e) { /* fall through */ }
   }
   await setDoc(ref, { ...base, role: 'pending' });
 }
@@ -189,12 +184,12 @@ onAuthStateChanged(auth, async (user) => {
   app.innerHTML = '<div class="boot"><div class="spinner"></div></div>';
   try { await ensureProfile(user); } catch (e) { renderAuth(friendlyError(e)); return; }
   let started = false;
-  state.unsub.push(onSnapshot(doc(db, 'users', user.uid), (snap) => {
+  state.unsub.push(onSnapshot(doc(db, 'rt_users', user.uid), (snap) => {
     const prevRole = state.profile?.role;
     state.profile = snap.data() || null;
     const role = state.profile?.role;
     if (!['admin', 'editor', 'viewer'].includes(role)) {
-      if (started) { stopListeners(); started = false; state.unsub.push(onSnapshot(doc(db, 'users', user.uid), (s) => { if (['admin', 'editor', 'viewer'].includes(s.data()?.role)) location.reload(); })); }
+      if (started) { stopListeners(); started = false; state.unsub.push(onSnapshot(doc(db, 'rt_users', user.uid), (s) => { if (['admin', 'editor', 'viewer'].includes(s.data()?.role)) location.reload(); })); }
       renderPending();
       return;
     }
@@ -204,17 +199,17 @@ onAuthStateChanged(auth, async (user) => {
 });
 
 function startData() {
-  state.unsub.push(onSnapshot(collection(db, 'items'), (snap) => {
+  state.unsub.push(onSnapshot(collection(db, 'rt_items'), (snap) => {
     state.items = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
     state.itemsLoaded = true;
     route(true);
   }, (e) => toast(friendlyError(e))));
-  state.unsub.push(onSnapshot(query(collection(db, 'activity'), orderBy('at', 'desc'), limit(150)), (snap) => {
+  state.unsub.push(onSnapshot(query(collection(db, 'rt_activity'), orderBy('at', 'desc'), limit(150)), (snap) => {
     state.activity = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (currentRoute().page === 'activity') route(true);
   }, () => {}));
   if (isAdmin()) {
-    state.unsub.push(onSnapshot(collection(db, 'users'), (snap) => {
+    state.unsub.push(onSnapshot(collection(db, 'rt_users'), (snap) => {
       state.users = snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
       updatePendingBadge();
       if (currentRoute().page === 'team') route(true);
@@ -287,7 +282,7 @@ function toggleMenu(ev) {
     if (act === 'csv') exportCsv();
     if (act === 'name') {
       const n = prompt('Your name as it should appear on checks and comments', displayName());
-      if (n && n.trim()) { await updateDoc(doc(db, 'users', state.user.uid), { name: n.trim() }); toast('Name updated'); location.reload(); }
+      if (n && n.trim()) { await updateDoc(doc(db, 'rt_users', state.user.uid), { name: n.trim() }); toast('Name updated'); location.reload(); }
     }
   });
   setTimeout(() => document.addEventListener('click', function close(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener('click', close); } }), 0);
@@ -332,7 +327,7 @@ function bindCommon(root) {
   }));
   $('#import-btn', root)?.addEventListener('click', importSeed);
   root.querySelectorAll('[data-role]').forEach((sel) => sel.addEventListener('change', async () => {
-    try { await updateDoc(doc(db, 'users', sel.dataset.role), { role: sel.value }); toast('Role updated'); }
+    try { await updateDoc(doc(db, 'rt_users', sel.dataset.role), { role: sel.value }); toast('Role updated'); }
     catch (e) { toast(friendlyError(e)); }
   }));
   $('#csv-btn', root)?.addEventListener('click', exportCsv);
@@ -565,7 +560,7 @@ function openItem(id) {
     $('#comment-form').addEventListener('submit', (e) => { e.preventDefault(); addComment(it); });
   }
 
-  commentUnsub = onSnapshot(query(collection(db, 'items', id, 'comments'), orderBy('createdAt', 'asc')), (snap) => {
+  commentUnsub = onSnapshot(query(collection(db, 'rt_items', id, 'comments'), orderBy('createdAt', 'asc')), (snap) => {
     const box = $('#comments');
     if (!box) return;
     const cs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -574,14 +569,14 @@ function openItem(id) {
       : '<div class="meta-line">No comments yet.</div>';
     box.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm('Delete this comment?')) return;
-      try { await deleteDoc(doc(db, 'items', id, 'comments', b.dataset.del)); } catch (e) { toast(friendlyError(e)); }
+      try { await deleteDoc(doc(db, 'rt_items', id, 'comments', b.dataset.del)); } catch (e) { toast(friendlyError(e)); }
     }));
   }, () => { const box = $('#comments'); if (box) box.innerHTML = '<div class="meta-line">Could not load comments.</div>'; });
 }
 
 async function logActivity(it, text) {
   try {
-    await addDoc(collection(db, 'activity'), { uid: state.user.uid, name: displayName(), itemId: it.id, itemTitle: it.item, text, at: serverTimestamp() });
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), itemId: it.id, itemTitle: it.item, text, at: serverTimestamp() });
   } catch (e) { /* activity is best-effort */ }
 }
 
@@ -591,7 +586,7 @@ async function setStatus(it, status) {
   if (status === 'Not checked') { patch.checked_by = null; patch.date_checked = null; }
   else { patch.checked_by = displayName(); patch.date_checked = nowStamp(); }
   try {
-    await updateDoc(doc(db, 'items', it.id), patch);
+    await updateDoc(doc(db, 'rt_items', it.id), patch);
     logActivity(it, `set status to ${status}`);
     Object.assign(it, patch);
     document.querySelectorAll('.seg [data-st]').forEach((b) => b.classList.toggle('on', b.dataset.st === status));
@@ -605,7 +600,7 @@ async function saveFix(it) {
   const owner = $('#fix-owner').value.trim();
   const due = $('#fix-due').value;
   try {
-    await updateDoc(doc(db, 'items', it.id), { fix_owner: owner || null, fix_due: due || it.fix_due || null, updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+    await updateDoc(doc(db, 'rt_items', it.id), { fix_owner: owner || null, fix_due: due || it.fix_due || null, updatedAt: serverTimestamp(), updatedBy: state.user.uid });
     logActivity(it, `set fix owner to ${owner || 'nobody'}${due ? ', due ' + due : ''}`);
     toast('Fix details saved');
   } catch (e) { toast(friendlyError(e)); }
@@ -617,7 +612,7 @@ async function addComment(it) {
   if (!text) return;
   ta.disabled = true;
   try {
-    await addDoc(collection(db, 'items', it.id, 'comments'), { uid: state.user.uid, author: displayName(), text, createdAt: serverTimestamp() });
+    await addDoc(collection(db, 'rt_items', it.id, 'comments'), { uid: state.user.uid, author: displayName(), text, createdAt: serverTimestamp() });
     logActivity(it, 'commented');
     ta.value = '';
   } catch (e) { toast(friendlyError(e)); }
@@ -629,12 +624,12 @@ async function importSeed() {
   const btn = $('#import-btn');
   btn.disabled = true; btn.textContent = 'Loading…';
   try {
-    const existing = await getDocs(collection(db, 'items'));
+    const existing = await getDocs(collection(db, 'rt_items'));
     if (!existing.empty) { toast('Checklist already loaded'); return; }
     const seed = await (await fetch('data/seed.json')).json();
     const ops = [];
-    seed.items.forEach((i, n) => ops.push([doc(db, 'items', i.id), { ...i, id: undefined, order: n, updatedAt: serverTimestamp() }]));
-    seed.comments.forEach((c) => ops.push([doc(db, 'items', c.item_id, 'comments', 'seed-' + c.comment_id),
+    seed.items.forEach((i, n) => ops.push([doc(db, 'rt_items', i.id), { ...i, id: undefined, order: n, updatedAt: serverTimestamp() }]));
+    seed.comments.forEach((c) => ops.push([doc(db, 'rt_items', c.item_id, 'comments', 'seed-' + c.comment_id),
       { uid: state.user.uid, author: c.author || 'Unknown', text: c.text, createdLabel: c.created_at, createdAt: serverTimestamp() }]));
     for (let k = 0; k < ops.length; k += 400) {
       const b = writeBatch(db);
@@ -642,7 +637,7 @@ async function importSeed() {
       await b.commit();
       btn.textContent = `Loading… ${Math.min(k + 400, ops.length)}/${ops.length}`;
     }
-    await addDoc(collection(db, 'activity'), { uid: state.user.uid, name: displayName(), text: `loaded the checklist (${seed.items.length} items)`, at: serverTimestamp() });
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `loaded the checklist (${seed.items.length} items)`, at: serverTimestamp() });
     toast(`Loaded ${seed.items.length} items`);
   } catch (e) {
     toast(friendlyError(e));

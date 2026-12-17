@@ -20,7 +20,7 @@ A mobile-friendly web app for checking whether the new radiology department is r
 | Viewer | yes | no | no |
 | Pending / No access | no | no | no |
 
-The **first account created** after deployment becomes the admin. Everyone else uses **Request access** on the sign-in page and waits for an admin to approve them. These rules are enforced on the server in `firestore.rules`, not just in the app.
+The admin is the account set in `public/firebase-config.js` (`ADMIN_EMAIL`) and in `firestore.rules`; it must sign in with Google (a verified email). Everyone else uses **Request access** on the sign-in page and waits for an admin to approve them. These rules are enforced on the server in `firestore.rules`, not just in the app.
 
 ## How it is built
 
@@ -28,18 +28,19 @@ The **first account created** after deployment becomes the admin. Everyone else 
 - Firebase Authentication (email/password and Google) and Cloud Firestore for data.
 - Firebase Hosting serves the site.
 
+Radiologytrack runs inside the **Radiology Rota** Firebase project (`radiology-rota-om`) on its own Hosting site, `radiologytrack`. All of its data uses collections starting with `rt_`, and `firestore.rules` contains the Rota app's rules unchanged plus a Radiologytrack section. **Any rules change must keep both parts**, because deploying replaces the whole project's rules.
+
 Data in Firestore:
 
-- `items/{id}`: one checklist item (area, category, level, item, expected, status, checked_by, date_checked, fix_owner, fix_due)
-- `items/{id}/comments/{commentId}`
-- `activity/{id}`: change log
-- `users/{uid}`: name, email, role
-- `meta/setup`: records who the first admin was
+- `rt_items/{id}`: one checklist item (area, category, level, item, expected, status, checked_by, date_checked, fix_owner, fix_due)
+- `rt_items/{id}/comments/{commentId}`
+- `rt_activity/{id}`: change log
+- `rt_users/{uid}`: name, email, role
 
 ## Set up and deploy
 
-1. Put the Firebase web config of your project in `public/firebase-config.js`.
-2. In the Firebase console, enable **Authentication → Email/Password** (and Google if wanted), and create a **Firestore** database.
-3. `firebase use <project-id>` then `firebase deploy --only hosting,firestore`.
-4. Open the site and create your account first: it becomes the admin.
+1. `firebase use radiology-rota-om`
+2. `firebase deploy --only hosting:radiologytrack,firestore:rules`
+3. In Authentication → Settings → Authorized domains, make sure `radiologytrack.web.app` is listed (needed for Google sign-in).
+4. Sign in with the admin Google account.
 5. On the Overview page press **Load checklist** to import the 544 items from `public/data/seed.json` (including Dr Aymen's 17 Dec 2026 checks).

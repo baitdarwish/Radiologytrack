@@ -1,52 +1,119 @@
 rules_version = '2';
 service cloud.firestore {
-  match /databases/{db}/documents {
-    function signedIn() { return request.auth != null; }
-    function profilePath() { return /databases/$(db)/documents/users/$(request.auth.uid); }
-    function role() {
-      return signedIn() && exists(profilePath()) ? get(profilePath()).data.role : 'none';
-    }
-    function isAdmin() { return role() == 'admin'; }
-    function canEdit() { return role() in ['admin', 'editor']; }
-    function canView() { return role() in ['admin', 'editor', 'viewer']; }
-    function onlyChanges(keys) {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+  match /databases/{database}/documents {
+    // Every login is linked by its user id: members/{uid}. Usernames are created by admins on the Staff page;
+    // Google / email users get their members/{uid} copied from an "email invitation" members/{email} on first sign-in.
+    function authed() { return request.auth != null; }
+    function verified() { return authed() && request.auth.token.email_verified == true; }
+    function em() { return request.auth.token.email.lower(); }
+    function isMember() { return authed() && exists(/databases/$(database)/documents/members/$(request.auth.uid)); }
+    function me() { return get(/databases/$(database)/documents/members/$(request.auth.uid)).data; }
+    function isSup() { return isMember() && me().role in ['supervisor', 'admin']; }
+    function isAdmin() { return isMember() && me().role == 'admin'; }
+
+    // Workspace settings (layout, default hours, leave codes)
+    match /config/app {
+      allow read: if authed();
+      // Only this account can create the workspace the first time.
+      allow create: if verified() && em() == 'baitdarwish@gmail.com' && request.resource.data.owner == em();
+      allow update: if isSup() && request.resource.data.owner == resource.data.owner;
     }
 
-    // The first account created becomes the admin; everyone after that starts as "pending".
-    match /meta/setup {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.adminUid == request.auth.uid;
+    match /members/{id} {
+      allow read: if authed() && (id == request.auth.uid || (verified() && id == em()) || isSup());
+      allow create: if isAdmin()
+        || (isSup() && request.resource.data.role == 'staff')
+        // the workspace owner's first admin login
+        || (verified() && id == request.auth.uid && request.resource.data.role == 'admin'
+            && getAfter(/databases/$(database)/documents/config/app).data.owner == em())
+        // a Google/email user linking to the invitation an admin made for their email
+        || (verified() && id == request.auth.uid
+            && request.resource.data.role == get(/databases/$(database)/documents/members/$(em())).data.role
+            && request.resource.data.staffId == get(/databases/$(database)/documents/members/$(em())).data.staffId);
+      allow update: if isAdmin()
+        || (isSup() && resource.data.role == 'staff' && request.resource.data.role == 'staff');
+      allow delete: if isAdmin() || (isSup() && resource.data.role == 'staff');
     }
 
-    match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create: if signedIn() && request.auth.uid == uid
+    match /staff/{id} {
+      allow read: if isMember();
+      allow write: if isSup();
+    }
+
+    // One document per month. Staff only see published months.
+    match /rotas/{month} {
+      allow read: if isSup() || (isMember() && resource.data.published == true);
+      allow write: if isSup();
+    }
+
+    // Annual leave plan, one document per year
+    match /leavePlans/{year} {
+      allow read: if isMember();
+      allow write: if isSup();
+    }
+
+    // Duty swap / cover requests: colleague accepts, then supervisor approves.
+    match /swaps/{id} {
+      function onlyStatus() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'history', 'updatedAt', 'decidedBy'])
+          && request.resource.data.history.size() == resource.data.history.size() + 1;
+      }
+      allow read: if isMember();
+      allow create: if isMember()
+        && me().staffId == request.resource.data.fromStaff
+        && request.resource.data.status == 'pending_colleague';
+      allow update: if isMember() && onlyStatus() && (
+           (resource.data.status == 'pending_colleague' && me().staffId == resource.data.toStaff
+              && request.resource.data.status in ['pending_supervisor', 'declined'])
+        || (resource.data.status in ['pending_colleague', 'pending_supervisor'] && me().staffId == resource.data.fromStaff
+              && request.resource.data.status == 'cancelled')
+        || (isSup() && resource.data.status in ['pending_colleague', 'pending_supervisor']
+              && request.resource.data.status in ['approved', 'rejected'])
+      );
+    }
+
+    // Append-only activity log
+    match /audit/{id} {
+      allow read: if isSup();
+      allow create: if isMember() && request.resource.data.by == em();
+    }
+
+    // ===================== Radiologytrack (readiness app) =====================
+    // Everything below only touches collections starting with "rt_".
+    // Radiologytrack has its own roles in rt_users, separate from the Rota's members.
+    function rtProfile() { return /databases/$(database)/documents/rt_users/$(request.auth.uid); }
+    function rtRole() { return authed() && exists(rtProfile()) ? get(rtProfile()).data.role : 'none'; }
+    function rtAdmin() { return rtRole() == 'admin'; }
+    function rtEditor() { return rtRole() in ['admin', 'editor']; }
+    function rtViewer() { return rtRole() in ['admin', 'editor', 'viewer']; }
+    function rtOnlyChanges(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    match /rt_users/{uid} {
+      allow read: if authed() && (request.auth.uid == uid || rtAdmin());
+      allow create: if authed() && request.auth.uid == uid
         && request.resource.data.email == request.auth.token.email
         && (request.resource.data.role == 'pending'
-            || (request.resource.data.role == 'admin'
-                && !exists(/databases/$(db)/documents/meta/setup)
-                && getAfter(/databases/$(db)/documents/meta/setup).data.adminUid == uid));
-      allow update: if isAdmin() || (request.auth.uid == uid && onlyChanges(['name', 'lastSeen']));
-      allow delete: if isAdmin();
+            || (request.resource.data.role == 'admin' && verified() && em() == 'baitdarwish@gmail.com'));
+      allow update: if rtAdmin() || (request.auth.uid == uid && rtOnlyChanges(['name', 'lastSeen']));
+      allow delete: if rtAdmin();
     }
 
-    match /items/{id} {
-      allow read: if canView();
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (canEdit() && onlyChanges(
+    match /rt_items/{id} {
+      allow read: if rtViewer();
+      allow create, delete: if rtAdmin();
+      allow update: if rtAdmin() || (rtEditor() && rtOnlyChanges(
         ['status', 'checked_by', 'date_checked', 'fix_owner', 'fix_due', 'updatedAt', 'updatedBy']));
 
       match /comments/{cid} {
-        allow read: if canView();
-        allow create: if canEdit() && request.resource.data.uid == request.auth.uid;
-        allow delete: if isAdmin();
+        allow read: if rtViewer();
+        allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;
+        allow delete: if rtAdmin();
       }
     }
 
-    match /activity/{aid} {
-      allow read: if canView();
-      allow create: if canEdit() && request.resource.data.uid == request.auth.uid;
+    match /rt_activity/{aid} {
+      allow read: if rtViewer();
+      allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;
     }
   }
 }
