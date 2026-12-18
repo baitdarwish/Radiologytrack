@@ -1,5 +1,5 @@
 import {
-  initializeApp, getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
+  initializeApp, initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserPopupRedirectResolver, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   sendPasswordResetEmail, signOut, updateProfile, GoogleAuthProvider, signInWithPopup,
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, updateDoc, addDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit,
@@ -9,7 +9,9 @@ import { firebaseConfig, ADMIN_EMAIL } from './firebase-config.js';
 
 /* ---------- Setup ---------- */
 const fbApp = initializeApp(firebaseConfig);
-const auth = getAuth(fbApp);
+// initializeAuth without a popup resolver avoids loading the sign-in iframe on every start;
+// the resolver is passed only when someone actually signs in with Google.
+const auth = initializeAuth(fbApp, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] });
 const db = initializeFirestore(fbApp, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
 });
@@ -41,6 +43,7 @@ const areaKey = (a) => a.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-
 const state = {
   user: null, profile: null,
   items: [], itemsLoaded: false, activity: [], users: [], findings: [], riskCell: null,
+  equipment: [], training: [], policies: [], seedVersion: null, eqTab: 'machines', polFilter: 'All',
   filters: { q: '', area: 'All', status: 'All', level: 'All', risk: 'All' },
   unsub: [], authMode: 'signin', menuOpen: false,
 };
@@ -100,6 +103,9 @@ const ICONS = {
   list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></svg>',
   alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
   shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/><path d="M12 8v5M12 16h.01"/></svg>',
+  cpu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="12" cy="10" r="3"/></svg>',
+  book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>',
+  more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
@@ -136,7 +142,7 @@ function renderAuth(message = '') {
 
   app.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { state.authMode = b.dataset.mode; renderAuth(); }));
   $('#google')?.addEventListener('click', async () => {
-    try { await signInWithPopup(auth, new GoogleAuthProvider()); } catch (e) { $('#auth-error').textContent = friendlyError(e); }
+    try { await signInWithPopup(auth, new GoogleAuthProvider(), browserPopupRedirectResolver); } catch (e) { $('#auth-error').textContent = friendlyError(e); }
   });
   $('#auth-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -182,10 +188,8 @@ function renderPending() {
 }
 
 /* ---------- Profile bootstrap ---------- */
-async function ensureProfile(user) {
+async function createProfile(user) {
   const ref = doc(db, 'rt_users', user.uid);
-  const snap = await getDoc(ref);
-  if (snap.exists()) return;
   const name = state.pendingName || user.displayName || user.email.split('@')[0];
   const base = { email: user.email, name, createdAt: serverTimestamp() };
   if (user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified) {
@@ -195,28 +199,42 @@ async function ensureProfile(user) {
 }
 
 function stopListeners() { state.unsub.forEach((u) => u()); state.unsub = []; }
+const ACTIVE = ['admin', 'editor', 'viewer'];
 
-onAuthStateChanged(auth, async (user) => {
+onAuthStateChanged(auth, (user) => {
   stopListeners();
   state.user = user;
   state.profile = null;
   state.items = []; state.itemsLoaded = false; state.activity = []; state.users = [];
-  if (!user) { renderAuth(); return; }
-  app.innerHTML = '<div class="boot"><div class="spinner"></div></div>';
-  try { await ensureProfile(user); } catch (e) { renderAuth(friendlyError(e)); return; }
+  if (!user) { localStorage.removeItem('rt_last'); renderAuth(); return; }
+  // Show the app frame straight away using the last known profile, while data loads.
+  const cached = JSON.parse(localStorage.getItem('rt_last') || 'null');
   let started = false;
-  state.unsub.push(onSnapshot(doc(db, 'rt_users', user.uid), (snap) => {
+  let creating = false;
+  if (cached && cached.uid === user.uid && ACTIVE.includes(cached.role)) {
+    state.profile = cached; started = true; startData();
+  } else {
+    app.innerHTML = '<div class="boot"><div class="spinner"></div></div>';
+  }
+  state.unsub.push(onSnapshot(doc(db, 'rt_users', user.uid), { includeMetadataChanges: false }, async (snap) => {
+    if (!snap.exists()) {
+      if (snap.metadata.fromCache || creating) return;
+      creating = true;
+      try { await createProfile(user); } catch (e) { renderAuth(friendlyError(e)); }
+      return;
+    }
     const prevRole = state.profile?.role;
-    state.profile = snap.data() || null;
-    const role = state.profile?.role;
-    if (!['admin', 'editor', 'viewer'].includes(role)) {
-      if (started) { stopListeners(); started = false; state.unsub.push(onSnapshot(doc(db, 'rt_users', user.uid), (s) => { if (['admin', 'editor', 'viewer'].includes(s.data()?.role)) location.reload(); })); }
+    state.profile = snap.data();
+    const role = state.profile.role;
+    localStorage.setItem('rt_last', JSON.stringify({ uid: user.uid, role, name: state.profile.name, email: state.profile.email }));
+    if (!ACTIVE.includes(role)) {
+      if (started) { location.reload(); return; }
       renderPending();
       return;
     }
     if (!started) { started = true; startData(); }
     else if (prevRole !== role) location.reload();
-  }, (e) => renderAuth(friendlyError(e))));
+  }, (e) => { if (!started) renderAuth(friendlyError(e)); }));
 });
 
 function startData() {
@@ -230,6 +248,18 @@ function startData() {
     const pg = currentRoute().page;
     if (pg === 'risks' || pg === 'home') route(true);
     if (openFindingId) refreshFindingSheet();
+  }, () => {}));
+  const sub = (name, key, sortFn, pages) => state.unsub.push(onSnapshot(collection(db, name), (snap) => {
+    state[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(sortFn);
+    if (pages.includes(currentRoute().page)) route(true);
+    if (openSheetRefresh) openSheetRefresh();
+  }, () => {}));
+  sub('rt_equipment', 'equipment', (a, b) => (a.order ?? 99) - (b.order ?? 99) || (a.name || '').localeCompare(b.name || ''), ['equipment', 'home']);
+  sub('rt_training', 'training', (a, b) => (b.date || '').localeCompare(a.date || ''), ['equipment', 'home']);
+  sub('rt_policies', 'policies', (a, b) => (a.order ?? 999) - (b.order ?? 999) || (a.title || '').localeCompare(b.title || ''), ['policies', 'home']);
+  state.unsub.push(onSnapshot(doc(db, 'rt_meta', 'seed'), (snap) => {
+    state.seedVersion = snap.data()?.version || 0;
+    if (currentRoute().page === 'home') route(true);
   }, () => {}));
   state.unsub.push(onSnapshot(query(collection(db, 'rt_activity'), orderBy('at', 'desc'), limit(150)), (snap) => {
     state.activity = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -258,6 +288,8 @@ function navLinks() {
     ['home', 'Overview', ICONS.home],
     ['checklist', 'Checklist', ICONS.list],
     ['risks', 'Risks', ICONS.shield],
+    ['equipment', 'Equipment', ICONS.cpu],
+    ['policies', 'Policies', ICONS.book],
     ['problems', 'Problems', ICONS.alert],
     ['activity', 'Activity', ICONS.clock],
   ];
@@ -284,9 +316,12 @@ function renderShell() {
       </header>
       <main id="main"></main>
     </div>
-    <nav class="bottom-nav">${links('')}</nav>
+    <nav class="bottom-nav">${navLinks().slice(0, 4).map(([k, label, icon]) =>
+      `<a class="nav-item" data-page="${k}" href="#/${k}"><span class="badge-dot">${icon}</span><span>${label}</span></a>`).join('')}
+      <button class="nav-item more-btn" id="more-btn" data-page="more"><span class="badge-dot" data-badge="more">${ICONS.more}</span><span>More</span></button></nav>
   </div>`;
   $('#avatar').addEventListener('click', toggleMenu);
+  $('#more-btn').addEventListener('click', openMore);
   updatePendingBadge();
 }
 
@@ -299,6 +334,7 @@ function toggleMenu(ev) {
   m.innerHTML = `
     <div class="who"><b>${esc(displayName())}</b><small>${esc(state.user.email)}</small><small>${ROLES[state.profile.role]}</small></div>
     <button data-act="name">Change display name</button>
+    <button data-act="pdf">Export PDF report</button>
     <button data-act="csv">Export checklist (CSV)</button>
     <button data-act="out">Sign out</button>`;
   document.body.appendChild(m);
@@ -308,6 +344,7 @@ function toggleMenu(ev) {
     m.remove();
     if (act === 'out') signOut(auth);
     if (act === 'csv') exportCsv();
+    if (act === 'pdf') exportPdf();
     if (act === 'name') {
       const n = prompt('Your name as it should appear on checks and comments', displayName());
       if (n && n.trim()) { await updateDoc(doc(db, 'rt_users', state.user.uid), { name: n.trim() }); toast('Name updated'); location.reload(); }
@@ -318,7 +355,7 @@ function toggleMenu(ev) {
 
 function updatePendingBadge() {
   const n = state.users.filter((u) => u.role === 'pending').length;
-  document.querySelectorAll('[data-badge="team"]').forEach((el) => { if (n) el.dataset.count = n; else delete el.dataset.count; });
+  document.querySelectorAll('[data-badge="team"], [data-badge="more"]').forEach((el) => { if (n) el.dataset.count = n; else delete el.dataset.count; });
 }
 
 let lastRouteKey = '';
@@ -326,7 +363,8 @@ function route(dataChanged = false) {
   if (!state.profile || !['admin', 'editor', 'viewer'].includes(state.profile.role)) return;
   renderShell();
   const { page, arg } = currentRoute();
-  document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
+  document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.page === page
+    || (a.dataset.page === 'more' && !navLinks().slice(0, 4).some(([k]) => k === page))));
   const main = $('#main');
   const key = page + '|' + arg;
   // Keep scroll + search focus when only data changed on the checklist page.
@@ -339,6 +377,8 @@ function route(dataChanged = false) {
   else if (page === 'activity') main.innerHTML = viewActivity();
   else if (page === 'risks') main.innerHTML = viewRisks();
   else if (page === 'team' && isAdmin()) main.innerHTML = viewTeam();
+  else if (page === 'equipment') main.innerHTML = viewEquipment();
+  else if (page === 'policies') main.innerHTML = viewPolicies();
   else { location.hash = '#/home'; return; }
   bindCommon(main);
   if (keepScroll) window.scrollTo(0, y); else if (!dataChanged) window.scrollTo(0, 0);
@@ -360,6 +400,16 @@ function bindCommon(root) {
     catch (e) { toast(friendlyError(e)); }
   }));
   $('#csv-btn', root)?.addEventListener('click', exportCsv);
+  $('#pdf-btn', root)?.addEventListener('click', exportPdf);
+  $('#sync-btn', root)?.addEventListener('click', syncSeed);
+  root.querySelectorAll('[data-eq]').forEach((el) => el.addEventListener('click', () => openEquipment(el.dataset.eq)));
+  root.querySelectorAll('[data-pol]').forEach((el) => el.addEventListener('click', () => openPolicy(el.dataset.pol)));
+  root.querySelectorAll('[data-tr]').forEach((el) => el.addEventListener('click', () => openTraining(el.dataset.tr)));
+  $('#new-eq', root)?.addEventListener('click', () => openEquipment(null));
+  $('#new-pol', root)?.addEventListener('click', () => openPolicy(null));
+  $('#new-tr', root)?.addEventListener('click', () => openTraining(null));
+  root.querySelectorAll('[data-eqtab]').forEach((el) => el.addEventListener('click', () => { state.eqTab = el.dataset.eqtab; route(true); }));
+  root.querySelectorAll('[data-polf]').forEach((el) => el.addEventListener('click', () => { state.polFilter = el.dataset.polf; route(true); }));
   $('#risk-load-btn', root)?.addEventListener('click', loadRiskData);
   $('#new-finding', root)?.addEventListener('click', () => openFinding(null));
   root.querySelectorAll('[data-finding]').forEach((el) => el.addEventListener('click', () => openFinding(el.dataset.finding)));
@@ -413,7 +463,8 @@ function viewHome() {
   const recentProblems = state.items.filter((i) => i.status === 'Problem').slice(0, 5);
   return `
   <div class="page-head"><div><h1>Overview</h1><p>Readiness of the new radiology department</p></div>
-    <button class="btn small" id="csv-btn">${ICONS.download} Export</button></div>
+    <div style="display:flex;gap:8px"><button class="btn small primary" id="pdf-btn">${ICONS.download} PDF report</button><button class="btn small" id="csv-btn">CSV</button></div></div>
+  ${updateNotice()}
   <div class="card hero ${go ? 'go' : ''}">
     <div class="ring" style="--p:${p}"><span>${p}%</span></div>
     <div><h2>${go ? 'Ready to open' : 'Not ready to open yet'}</h2>
@@ -427,6 +478,7 @@ function viewHome() {
   </div>
   ${recentProblems.length ? `<div class="section-title">Open problems</div>${recentProblems.map(itemRow).join('')}
     ${s.problem > 5 ? `<a class="btn small" href="#/problems">See all ${s.problem} problems</a>` : ''}` : ''}
+  ${effortSection()}
   ${riskSummaryCard()}
   <div class="section-title">By area</div>
   <div class="grid areas">
@@ -563,6 +615,7 @@ function closeSheet() {
   $('#sheet-root').innerHTML = '';
   sessionStorage.removeItem('openItem');
   openFindingId = null;
+  openSheetRefresh = null;
   if (commentUnsub) { commentUnsub(); commentUnsub = null; }
   document.body.style.overflow = '';
 }
@@ -702,6 +755,8 @@ async function importSeed() {
       btn.textContent = `Loading… ${Math.min(k + 400, ops.length)}/${ops.length}`;
     }
     for (const f of seed.findings || []) await setDoc(doc(db, 'rt_risks', f.fid), findingFromSeed(f));
+    await seedExtras(seed);
+    await setDoc(doc(db, 'rt_meta', 'seed'), { version: SEED_VERSION, at: serverTimestamp() });
     await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `loaded the checklist (${seed.items.length} items)`, at: serverTimestamp() });
     toast(`Loaded ${seed.items.length} items`);
   } catch (e) {
@@ -1018,4 +1073,467 @@ function paintAreaNotes(area) {
       await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `commented on ${area}`, at: serverTimestamp() });
     } catch (err) { toast(friendlyError(err)); }
   });
+}
+
+/* ---------- Shared seed updates ---------- */
+const SEED_VERSION = 2; // bump when data/seed.json gains new things for existing installs
+let openSheetRefresh = null;
+
+function openMore() {
+  const root = $('#sheet-root');
+  document.body.style.overflow = 'hidden';
+  const links = navLinks().slice(4);
+  const pending = state.users.filter((u) => u.role === 'pending').length;
+  root.innerHTML = `<div class="sheet-backdrop"></div>
+  <div class="sheet more-sheet"><div class="grab"></div>
+    <div class="sheet-head"><h2>More</h2><button class="close" aria-label="Close">✕</button></div>
+    <div class="more-grid">
+      ${links.map(([k, label, icon]) => `<a class="more-link" href="#/${k}">${icon}<span>${label}${k === 'team' && pending ? ` <b class="pill">${pending}</b>` : ''}</span></a>`).join('')}
+      <button class="more-link" data-more="pdf">${ICONS.download}<span>PDF report</span></button>
+      <button class="more-link" data-more="csv">${ICONS.download}<span>CSV export</span></button>
+    </div></div>`;
+  root.querySelector('.sheet-backdrop').addEventListener('click', closeSheet);
+  root.querySelector('.close').addEventListener('click', closeSheet);
+  root.querySelectorAll('.more-link').forEach((a) => a.addEventListener('click', () => {
+    const act = a.dataset.more;
+    closeSheet();
+    if (act === 'pdf') exportPdf();
+    if (act === 'csv') exportCsv();
+  }));
+}
+
+function updateNotice() {
+  if (!isAdmin() || state.seedVersion === null || state.seedVersion >= SEED_VERSION || !state.items.length) return '';
+  return `<div class="notice">New content is ready to add: the anaesthesia machine checklist item, the risk assessment (if not loaded yet),
+    the equipment register (11 machines) and 39 suggested policies. Nothing you entered is changed.
+    <div style="margin-top:8px"><button class="btn small primary" id="sync-btn">Add new content</button></div></div>`;
+}
+
+async function seedExtras(seed, onlyMissing = false) {
+  const haveEq = new Set(state.equipment.map((e) => e.eid || e.id));
+  const havePol = new Set(state.policies.map((p) => p.pid || p.id));
+  let eq = 0; let pol = 0;
+  const b = writeBatch(db);
+  (seed.equipment || []).forEach((e, n) => {
+    if (onlyMissing && haveEq.has(e.eid)) return;
+    b.set(doc(db, 'rt_equipment', e.eid), { ...e, order: n, status: 'Installed', manufacturer: null, model: null, serial: null, installDate: null,
+      warrantyEnd: null, supplier: null, serviceContact: null, specs: '', notes: '', createdAt: serverTimestamp(), uid: state.user.uid });
+    eq++;
+  });
+  (seed.policies || []).forEach((p, n) => {
+    if (onlyMissing && havePol.has(p.pid)) return;
+    b.set(doc(db, 'rt_policies', p.pid), { ...p, order: n, status: 'Required', owner: null, dueDate: null, approvedDate: null, reviewDate: null,
+      link: null, notes: '', suggested: true, createdAt: serverTimestamp(), uid: state.user.uid });
+    pol++;
+  });
+  await b.commit();
+  return { eq, pol };
+}
+
+async function syncSeed() {
+  const btn = $('#sync-btn');
+  btn.disabled = true; btn.textContent = 'Adding…';
+  try {
+    const seed = await (await fetch('data/seed.json', { cache: 'no-store' })).json();
+    const byId = new Map(state.items.map((i) => [i.id, i]));
+    const ops = [];
+    let newItems = 0;
+    seed.items.forEach((s, n) => {
+      const cur = byId.get(s.id);
+      if (!cur) { const d = { ...s, order: n, updatedAt: serverTimestamp() }; delete d.id; ops.push(['set', doc(db, 'rt_items', s.id), d]); newItems++; return; }
+      const patch = {};
+      if (!cur.risk && s.risk) patch.risk = s.risk;
+      if (!cur.impact && s.impact) patch.impact = s.impact;
+      if (!cur.dept && s.dept) patch.dept = s.dept;
+      if (Object.keys(patch).length) ops.push(['update', doc(db, 'rt_items', s.id), patch]);
+    });
+    const fById = new Map(state.findings.map((f) => [f.fid || f.id, f]));
+    for (const f of seed.findings || []) {
+      const cur = fById.get(f.fid);
+      if (!cur) ops.push(['set', doc(db, 'rt_risks', f.fid), findingFromSeed(f)]);
+      else if (!(cur.items || []).length && f.items.length) ops.push(['update', doc(db, 'rt_risks', cur.id), { items: f.items }]);
+    }
+    for (let k = 0; k < ops.length; k += 400) {
+      const b = writeBatch(db);
+      ops.slice(k, k + 400).forEach(([kind, ref, data]) => (kind === 'set' ? b.set(ref, data) : b.update(ref, data)));
+      await b.commit();
+    }
+    const { eq, pol } = await seedExtras(seed, true);
+    await setDoc(doc(db, 'rt_meta', 'seed'), { version: SEED_VERSION, at: serverTimestamp() });
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `added new content: ${newItems} checklist item(s), ${eq} machines, ${pol} policies`, at: serverTimestamp() });
+    toast('New content added');
+  } catch (e) {
+    toast(friendlyError(e));
+    btn.disabled = false; btn.textContent = 'Add new content';
+  }
+}
+
+/* ---------- Effort summary ---------- */
+function effortStats() {
+  const checked = state.items.filter((i) => i.status !== 'Not checked');
+  const checkers = new Set(checked.map((i) => (i.checked_by || '').trim().toLowerCase()).filter(Boolean));
+  const people = new Set(state.training.map((t) => (t.staff || '').trim().toLowerCase()).filter(Boolean));
+  const hours = state.training.reduce((a, t) => a + (Number(t.hours) || 0), 0);
+  const competent = new Set(state.training.filter((t) => t.competent).map((t) => (t.staff || '').trim().toLowerCase()));
+  const machines = state.equipment.length;
+  const inUse = state.equipment.filter((e) => e.status === 'In clinical use').length;
+  const polApproved = state.policies.filter((p) => p.status === 'Approved').length;
+  const polNeeded = state.policies.filter((p) => p.status !== 'Not needed').length;
+  const fResolved = state.findings.filter((f) => f.status === 'Resolved').length;
+  const machinesWithTraining = new Set(state.training.map((t) => t.equipmentId)).size;
+  return { checked: checked.length, total: state.items.length, checkers: checkers.size, people: people.size, sessions: state.training.length, hours,
+    competent: competent.size, machines, inUse, machinesWithTraining, polApproved, polNeeded, fResolved, fTotal: state.findings.length };
+}
+
+function effortSection() {
+  const e = effortStats();
+  const tile = (label, value, sub, href) => `<a class="card kpi effort" href="${href}"><div class="label">${label}</div><div class="value">${value}</div><div class="meta-line">${sub}</div></a>`;
+  return `<div class="section-title">Preparation effort</div>
+  <div class="grid kpis">
+    ${tile('Checks done', e.checked, `of ${e.total} items · ${e.checkers} checker${e.checkers === 1 ? '' : 's'}`, '#/checklist')}
+    ${tile('Staff trained', e.people, `${e.sessions} session${e.sessions === 1 ? '' : 's'} · ${Math.round(e.hours * 10) / 10} h`, '#/equipment')}
+    ${tile('Machines', e.machines, `${e.machinesWithTraining} with training · ${e.inUse} in use`, '#/equipment')}
+    ${tile('Policies approved', e.polApproved, `of ${e.polNeeded} needed`, '#/policies')}
+  </div>`;
+}
+
+/* ---------- Equipment + training ---------- */
+const EQ_STATUSES = ['Installed', 'Commissioning', 'In clinical use', 'Out of service'];
+const STAFF_ROLES = ['Radiographer', 'Radiologist', 'Sonographer', 'Nurse', 'Medical physicist', 'Biomedical engineer', 'Anaesthetist', 'Other'];
+const TRAINING_TYPES = ['Application training (supplier)', 'Super-user training', 'In-house training', 'Refresher', 'Emergency drill'];
+const trainingFor = (eid) => state.training.filter((t) => t.equipmentId === eid);
+const eqName = (eid) => state.equipment.find((e) => e.id === eid)?.name || 'Unknown machine';
+function areaReady(area) {
+  const its = state.items.filter((i) => i.area === area);
+  if (!its.length) return null;
+  const s = stats(its);
+  return pct(s.mustDone, s.must);
+}
+
+function viewEquipment() {
+  const tab = state.eqTab;
+  const e = effortStats();
+  const head = `<div class="page-head"><div><h1>Equipment & training</h1><p>${e.machines} machines · ${e.people} staff trained in ${e.sessions} sessions</p></div>
+    ${canEdit() ? `<div style="display:flex;gap:8px">${tab === 'machines' ? '<button class="btn small primary" id="new-eq">+ Machine</button>' : ''}<button class="btn small ${tab === 'training' ? 'primary' : ''}" id="new-tr">+ Training</button></div>` : ''}</div>
+    <div class="chips" style="margin-bottom:12px"><button class="chip ${tab === 'machines' ? 'on' : ''}" data-eqtab="machines">Machines</button><button class="chip ${tab === 'training' ? 'on' : ''}" data-eqtab="training">Training log</button><button class="chip ${tab === 'staff' ? 'on' : ''}" data-eqtab="staff">By staff member</button></div>`;
+  if (tab === 'training') {
+    return head + (state.training.length ? `<div class="card">${state.training.map(trainingRow).join('')}</div>` : '<div class="card empty"><div class="big">🎓</div>No training recorded yet.</div>');
+  }
+  if (tab === 'staff') {
+    const by = new Map();
+    state.training.forEach((t) => { const k = (t.staff || '').trim(); if (!k) return; if (!by.has(k.toLowerCase())) by.set(k.toLowerCase(), { name: k, role: t.role, rows: [] }); by.get(k.toLowerCase()).rows.push(t); });
+    const people = [...by.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return head + (people.length ? `<div class="card">${people.map((p) => `<div class="list-row"><div class="avatar" style="flex:none">${esc(initials(p.name))}</div>
+      <div class="grow"><div class="name">${esc(p.name)} <span class="small">${esc(p.role || '')}</span></div>
+      <div class="small">${[...new Set(p.rows.map((t) => eqName(t.equipmentId)))].map(esc).join(' · ')}</div></div>
+      <div class="small" style="text-align:right">${p.rows.length} session${p.rows.length > 1 ? 's' : ''}<br>${Math.round(p.rows.reduce((a, t) => a + (Number(t.hours) || 0), 0) * 10) / 10} h</div></div>`).join('')}</div>`
+      : '<div class="card empty">No training recorded yet.</div>');
+  }
+  return head + (state.equipment.length ? `<div class="grid areas">${state.equipment.map((m) => {
+    const tr = trainingFor(m.id);
+    const ppl = new Set(tr.map((t) => (t.staff || '').toLowerCase())).size;
+    const ready = areaReady(m.area);
+    return `<button class="card area-card" data-eq="${esc(m.id)}">
+      <div class="top"><h3>${esc(m.name)}</h3><span class="tag status ${m.status === 'In clinical use' ? 'st-Ready' : m.status === 'Out of service' ? 'st-Problem' : 'st-Not-checked'}">${esc(m.status || 'Installed')}</span></div>
+      <div class="meta"><span>${esc(m.modality || '')}</span>${m.manufacturer || m.model ? `<span>${esc([m.manufacturer, m.model].filter(Boolean).join(' '))}</span>` : '<span>Specs not entered</span>'}</div>
+      <div class="meta"><span>🎓 ${ppl} staff trained</span>${ready !== null && m.area !== 'Department-wide' ? `<span>Area readiness ${ready}%</span>` : ''}</div>
+    </button>`;
+  }).join('')}</div>` : `<div class="card empty"><div class="big">🖥️</div>No machines registered yet.${isAdmin() ? ' Use "Add new content" on the Overview page to add the 11 machines.' : ''}</div>`);
+}
+
+function trainingRow(t) {
+  return `<div class="list-row" data-tr="${esc(t.id)}" style="cursor:pointer">
+    <div class="avatar" style="flex:none">${esc(initials(t.staff))}</div>
+    <div class="grow"><div class="name">${esc(t.staff)} <span class="small">${esc(t.role || '')}</span></div>
+    <div class="small">${esc(eqName(t.equipmentId))} · ${esc(t.type || '')}${t.trainer ? ' · by ' + esc(t.trainer) : ''}</div></div>
+    <div class="small" style="text-align:right;flex:none">${esc(fmtDate(t.date))}<br>${t.hours ? esc(t.hours) + ' h' : ''}${t.competent ? ' · ✅ competent' : ''}</div></div>`;
+}
+
+function sheetShell(title, sub, body) {
+  document.body.style.overflow = 'hidden';
+  const root = $('#sheet-root');
+  root.innerHTML = `<div class="sheet-backdrop"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>
+    <div class="sheet-head"><div><div class="meta-line">${sub}</div><h2>${title}</h2></div><button class="close" aria-label="Close">✕</button></div>${body}</div>`;
+  root.querySelector('.sheet-backdrop').addEventListener('click', closeSheet);
+  root.querySelector('.close').addEventListener('click', closeSheet);
+  return root;
+}
+const fld = (id, label, val, opts = {}) => `<div class="field"><label for="${id}">${label}</label>${opts.textarea
+  ? `<textarea class="input" id="${id}" ${canEdit() ? '' : 'disabled'} placeholder="${esc(opts.ph || '')}">${esc(val || '')}</textarea>`
+  : opts.options ? `<select class="input" id="${id}" ${canEdit() ? '' : 'disabled'}>${opts.options.map((o) => `<option value="${esc(o)}" ${String(val) === String(o) ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+    : `<input class="input" id="${id}" type="${opts.type || 'text'}" ${opts.list ? `list="${opts.list}"` : ''} value="${esc(val || '')}" ${canEdit() ? '' : 'disabled'} placeholder="${esc(opts.ph || '')}" ${opts.step ? `step="${opts.step}" min="0"` : ''}>`}</div>`;
+const val = (id) => { const v = $('#' + id)?.value?.trim(); return v ? v : null; };
+
+function openEquipment(id) {
+  const m = id ? state.equipment.find((e) => e.id === id) : null;
+  if (id && !m) return;
+  const v = m || { name: '', area: 'Department-wide', modality: '', status: 'Installed' };
+  const areas = [...new Set([...state.items.map((i) => i.area), v.area])];
+  const tr = m ? trainingFor(m.id) : [];
+  const root = sheetShell(m ? esc(m.name) : 'Add a machine', m ? esc([m.modality, m.area].filter(Boolean).join(' · ')) : 'Equipment register', `
+    <div class="two">${fld('e-name', 'Name', v.name, { ph: 'e.g. CT scanner 1' })}${fld('e-mod', 'Modality', v.modality, { ph: 'e.g. CT' })}</div>
+    <div class="two">${fld('e-area', 'Checklist area', v.area, { options: areas })}${fld('e-status', 'Status', v.status || 'Installed', { options: EQ_STATUSES })}</div>
+    <div class="two">${fld('e-man', 'Manufacturer', v.manufacturer)}${fld('e-model', 'Model', v.model)}</div>
+    <div class="two">${fld('e-serial', 'Serial number', v.serial)}${fld('e-asset', 'Asset number', v.asset)}</div>
+    <div class="two">${fld('e-inst', 'Installation date', v.installDate, { type: 'date' })}${fld('e-warr', 'Warranty ends', v.warrantyEnd, { type: 'date' })}</div>
+    <div class="two">${fld('e-sup', 'Supplier', v.supplier)}${fld('e-svc', 'Service contact', v.serviceContact, { ph: 'Name and phone' })}</div>
+    ${fld('e-specs', 'Specifications', v.specs, { textarea: true, ph: 'e.g. 128-slice, 80 kW generator, 70 cm bore, dual-energy, 1.5 T…' })}
+    ${fld('e-notes', 'Notes', v.notes, { textarea: true })}
+    ${canEdit() ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="e-save">${m ? 'Save machine' : 'Add machine'}</button>${m && isAdmin() ? '<button class="btn danger" id="e-del">Delete</button>' : ''}</div>` : ''}
+    ${m ? `<div class="section-title" style="margin-top:18px">Staff trained on this machine (${new Set(tr.map((t) => (t.staff || '').toLowerCase())).size})</div>
+      ${canEdit() ? '<button class="btn small" id="e-add-tr" style="margin-bottom:8px">+ Record training</button>' : ''}
+      <div class="card" style="padding:4px 14px">${tr.length ? tr.map(trainingRow).join('') : '<div class="empty" style="padding:16px">No training recorded yet.</div>'}</div>` : ''}`);
+  root.querySelectorAll('[data-tr]').forEach((el) => el.addEventListener('click', () => openTraining(el.dataset.tr)));
+  $('#e-add-tr')?.addEventListener('click', () => openTraining(null, m.id));
+  $('#e-save')?.addEventListener('click', async () => {
+    const data = { name: val('e-name'), modality: val('e-mod'), area: val('e-area'), status: val('e-status'), manufacturer: val('e-man'), model: val('e-model'),
+      serial: val('e-serial'), asset: val('e-asset'), installDate: val('e-inst'), warrantyEnd: val('e-warr'), supplier: val('e-sup'), serviceContact: val('e-svc'),
+      specs: $('#e-specs').value.trim(), notes: $('#e-notes').value.trim(), updatedAt: serverTimestamp(), updatedBy: state.user.uid };
+    if (!data.name) { toast('Give the machine a name'); return; }
+    try {
+      if (m) await updateDoc(doc(db, 'rt_equipment', m.id), data);
+      else await addDoc(collection(db, 'rt_equipment'), { ...data, uid: state.user.uid, createdAt: serverTimestamp() });
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `${m ? 'updated' : 'added'} machine: ${data.name}`, at: serverTimestamp() });
+      toast('Machine saved'); if (!m) closeSheet();
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  $('#e-del')?.addEventListener('click', async () => {
+    if (!confirm(`Delete ${m.name}? Its training records stay in the log.`)) return;
+    try { await deleteDoc(doc(db, 'rt_equipment', m.id)); closeSheet(); toast('Machine deleted'); } catch (e) { toast(friendlyError(e)); }
+  });
+}
+
+function openTraining(id, presetEq) {
+  const t = id ? state.training.find((x) => x.id === id) : null;
+  if (id && !t) return;
+  if (!state.equipment.length) { toast('Add a machine first'); return; }
+  const v = t || { staff: '', role: 'Radiographer', equipmentId: presetEq || state.equipment[0].id, date: new Date().toISOString().slice(0, 10), hours: '', type: TRAINING_TYPES[0], trainer: '', competent: false };
+  const names = [...new Set(state.training.map((x) => x.staff).filter(Boolean))].sort();
+  const root = sheetShell(t ? 'Training record' : 'Record training', t ? `${esc(eqName(t.equipmentId))}` : 'Staff trained on a machine', `
+    ${fld('t-staff', 'Staff member', v.staff, { list: 'staff-list', ph: 'Full name' })}<datalist id="staff-list">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    <div class="two">${fld('t-role', 'Role', v.role, { options: STAFF_ROLES })}
+      <div class="field"><label for="t-eq">Machine</label><select class="input" id="t-eq" ${canEdit() ? '' : 'disabled'}>${state.equipment.map((e) => `<option value="${esc(e.id)}" ${e.id === v.equipmentId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></div></div>
+    <div class="two">${fld('t-date', 'Date', v.date, { type: 'date' })}${fld('t-hours', 'Hours', v.hours, { type: 'number', step: '0.5' })}</div>
+    <div class="two">${fld('t-type', 'Type', v.type, { options: TRAINING_TYPES })}${fld('t-trainer', 'Trainer', v.trainer, { ph: 'e.g. supplier application specialist' })}</div>
+    <label class="check"><input type="checkbox" id="t-comp" ${v.competent ? 'checked' : ''} ${canEdit() ? '' : 'disabled'}> Competency signed off (can use the machine without supervision)</label>
+    ${fld('t-notes', 'Notes', v.notes, { textarea: true })}
+    ${canEdit() ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="t-save">${t ? 'Save' : 'Add training record'}</button>${t ? '<button class="btn danger" id="t-del">Delete</button>' : ''}</div>` : ''}
+    ${t ? `<div class="meta-line" style="margin-top:10px">Recorded by ${esc(t.recordedBy || '')}</div>` : ''}`);
+  $('#t-save')?.addEventListener('click', async () => {
+    const data = { staff: val('t-staff'), role: val('t-role'), equipmentId: $('#t-eq').value, date: val('t-date'), hours: Number($('#t-hours').value) || null,
+      type: val('t-type'), trainer: val('t-trainer'), competent: $('#t-comp').checked, notes: $('#t-notes').value.trim(), updatedAt: serverTimestamp() };
+    if (!data.staff) { toast('Enter the staff member'); return; }
+    try {
+      if (t) await updateDoc(doc(db, 'rt_training', t.id), data);
+      else await addDoc(collection(db, 'rt_training'), { ...data, uid: state.user.uid, recordedBy: displayName(), createdAt: serverTimestamp() });
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `recorded training: ${data.staff} on ${eqName(data.equipmentId)}`, at: serverTimestamp() });
+      toast('Training saved'); closeSheet();
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  $('#t-del')?.addEventListener('click', async () => {
+    if (!confirm('Delete this training record?')) return;
+    try { await deleteDoc(doc(db, 'rt_training', t.id)); closeSheet(); toast('Deleted'); } catch (e) { toast(friendlyError(e)); }
+  });
+}
+
+/* ---------- Policies ---------- */
+const POL_STATUSES = ['Required', 'Drafting', 'Under review', 'Approved', 'Not needed'];
+const polCls = (s) => (s === 'Approved' ? 'st-Ready' : s === 'Not needed' ? 'st-Not-needed' : s === 'Required' ? 'st-Problem' : 'st-Not-checked');
+function viewPolicies() {
+  const f = state.polFilter;
+  const list = state.policies.filter((p) => f === 'All' || p.status === f);
+  const e = effortStats();
+  const cats = new Map();
+  list.forEach((p) => { const c = p.category || 'Other'; if (!cats.has(c)) cats.set(c, []); cats.get(c).push(p); });
+  return `<div class="page-head"><div><h1>Policies & guidelines</h1><p>${e.polApproved} of ${e.polNeeded} needed policies approved</p></div>
+    ${canEdit() ? '<button class="btn small primary" id="new-pol">+ Policy</button>' : ''}</div>
+    ${state.policies.length ? `<div class="card" style="margin-bottom:12px">${bar({ total: e.polNeeded || 1, ready: e.polApproved, na: 0, problem: 0 })}</div>` : ''}
+    <div class="chips" style="margin-bottom:8px">${['All', ...POL_STATUSES].map((s) => `<button class="chip ${f === s ? 'on' : ''}" data-polf="${esc(s)}">${esc(s)}${s !== 'All' ? ` (${state.policies.filter((p) => p.status === s).length})` : ''}</button>`).join('')}</div>
+    ${list.length ? [...cats.entries()].map(([c, ps]) => `<div class="group-title"><span>${esc(c)}</span><span>${ps.filter((p) => p.status === 'Approved').length}/${ps.length}</span></div>
+      ${ps.map((p) => `<button class="item ${polCls(p.status)}" data-pol="${esc(p.id)}"><span class="dot"></span><span class="body"><span class="title">${esc(p.title)}</span>
+        <span class="sub"><span class="tag status">${esc(p.status)}</span>${p.owner ? `<span>Owner: ${esc(p.owner)}</span>` : ''}${p.dueDate && p.status !== 'Approved' ? `<span>Due ${esc(fmtDate(p.dueDate))}</span>` : ''}
+        ${p.approvedDate ? `<span>Approved ${esc(fmtDate(p.approvedDate))}</span>` : ''}${p.link ? '<span>📎 document linked</span>' : ''}${p.suggested ? '<span>Suggested</span>' : ''}</span></span></button>`).join('')}`).join('')
+      : `<div class="card empty"><div class="big">📚</div>${state.policies.length ? 'No policies with this status.' : `No policies yet.${isAdmin() ? ' Use "Add new content" on the Overview page to add 39 suggested policies.' : ''}`}</div>`}`;
+}
+
+function openPolicy(id) {
+  const p = id ? state.policies.find((x) => x.id === id) : null;
+  if (id && !p) return;
+  const v = p || { title: '', category: '', status: 'Required' };
+  const cats = [...new Set(state.policies.map((x) => x.category).filter(Boolean))].sort();
+  sheetShell(p ? esc(p.title) : 'Add a policy or guideline', p ? esc(p.category || '') : 'Policies & guidelines', `
+    ${fld('p-title', 'Title', v.title)}
+    <div class="two">${fld('p-cat', 'Category', v.category, { list: 'cat-list' })}<datalist id="cat-list">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>${fld('p-status', 'Status', v.status, { options: POL_STATUSES })}</div>
+    <div class="two">${fld('p-owner', 'Owner', v.owner, { ph: 'Who writes or owns it' })}${fld('p-due', 'Due date', v.dueDate, { type: 'date' })}</div>
+    <div class="two">${fld('p-appr', 'Approved on', v.approvedDate, { type: 'date' })}${fld('p-rev', 'Next review', v.reviewDate, { type: 'date' })}</div>
+    ${fld('p-link', 'Link to the document', v.link, { type: 'url', ph: 'https://…' })}
+    ${v.link && /^https?:\/\//.test(v.link) ? `<p><a href="${esc(v.link)}" target="_blank" rel="noopener">Open document ↗</a></p>` : ''}
+    ${fld('p-notes', 'Notes', v.notes, { textarea: true })}
+    ${canEdit() ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="p-save">${p ? 'Save' : 'Add policy'}</button>${p && isAdmin() ? '<button class="btn danger" id="p-del">Delete</button>' : ''}</div>` : ''}`);
+  $('#p-status')?.addEventListener('change', (e) => { if (e.target.value === 'Approved' && !$('#p-appr').value) $('#p-appr').value = new Date().toISOString().slice(0, 10); });
+  $('#p-save')?.addEventListener('click', async () => {
+    const link = val('p-link');
+    if (link && !/^https?:\/\//.test(link)) { toast('The link must start with https://'); return; }
+    const data = { title: val('p-title'), category: val('p-cat') || 'Other', status: val('p-status'), owner: val('p-owner'), dueDate: val('p-due'),
+      approvedDate: val('p-appr'), reviewDate: val('p-rev'), link, notes: $('#p-notes').value.trim(), updatedAt: serverTimestamp(), updatedBy: state.user.uid };
+    if (!data.title) { toast('Enter a title'); return; }
+    try {
+      if (p) await updateDoc(doc(db, 'rt_policies', p.id), data);
+      else await addDoc(collection(db, 'rt_policies'), { ...data, suggested: false, uid: state.user.uid, createdAt: serverTimestamp() });
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `${p ? 'updated' : 'added'} policy: ${data.title} (${data.status})`, at: serverTimestamp() });
+      toast('Policy saved'); closeSheet();
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  $('#p-del')?.addEventListener('click', async () => {
+    if (!confirm('Delete this policy?')) return;
+    try { await deleteDoc(doc(db, 'rt_policies', p.id)); closeSheet(); toast('Deleted'); } catch (e) { toast(friendlyError(e)); }
+  });
+}
+
+/* ---------- PDF report ---------- */
+async function exportPdf() {
+  if (!state.items.length) { toast('Nothing to export yet'); return; }
+  const full = confirm('Include the full checklist (every item) as an appendix?\n\nOK = full report, Cancel = summary only');
+  toast('Preparing PDF…');
+  let lib;
+  try { lib = await import('./vendor/pdf-4.2.1.js'); } catch (e) { toast('Could not load the PDF tool. Check your connection.'); return; }
+  const { jsPDF, autoTable } = lib;
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = pdf.internal.pageSize.getWidth();
+  const M = 14;
+  const BRAND = [15, 118, 110];
+  const BANDC = { Critical: [220, 38, 38], High: [234, 88, 12], Medium: [202, 138, 4], Low: [22, 163, 74] };
+  const today = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  let y = 0;
+  const heading = (t) => {
+    if (y > 250) { pdf.addPage(); y = 18; }
+    pdf.setFont('helvetica', 'bold'); pdf.setFontSize(13); pdf.setTextColor(...BRAND); pdf.text(t, M, y); y += 2;
+    pdf.setDrawColor(...BRAND); pdf.setLineWidth(0.4); pdf.line(M, y, W - M, y); y += 5; pdf.setTextColor(20);
+  };
+  const para = (t, size = 9.5) => {
+    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(size); pdf.setTextColor(60);
+    const lines = pdf.splitTextToSize(t, W - 2 * M); pdf.text(lines, M, y); y += lines.length * size * 0.42 + 2; pdf.setTextColor(20);
+  };
+  const table = (head, body, opts = {}) => {
+    autoTable(pdf, { startY: y, head: [head], body, margin: { left: M, right: M }, theme: 'grid',
+      styles: { fontSize: 8, cellPadding: 1.6, overflow: 'linebreak', lineColor: [226, 232, 240], lineWidth: 0.1 },
+      headStyles: { fillColor: BRAND, textColor: 255, fontStyle: 'bold' }, alternateRowStyles: { fillColor: [248, 250, 252] }, ...opts });
+    y = pdf.lastAutoTable.finalY + 8;
+  };
+
+  // Cover band
+  pdf.setFillColor(...BRAND); pdf.rect(0, 0, W, 38, 'F');
+  pdf.setTextColor(255); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(20);
+  pdf.text('Radiology Department Readiness Report', M, 17);
+  pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10);
+  pdf.text(`Generated ${today} by ${displayName()} · Radiologytrack`, M, 27);
+  y = 50;
+
+  // Summary
+  const s = stats(state.items);
+  const p = pct(s.mustDone, s.must);
+  const go = s.mustDone === s.must && s.must > 0;
+  pdf.setFillColor(...(go ? [22, 163, 74] : [234, 88, 12])); pdf.roundedRect(M, y - 7, W - 2 * M, 22, 3, 3, 'F');
+  pdf.setTextColor(255); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(15);
+  pdf.text(go ? 'Ready to open' : 'Not ready to open yet', M + 5, y + 1);
+  pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10);
+  pdf.text(`${s.mustDone} of ${s.must} must-have items are ready or not needed (${p}%). ${s.problem} item(s) have a problem; ${s.notChecked} are not checked yet.`, M + 5, y + 9);
+  y += 26; pdf.setTextColor(20);
+
+  // Effort
+  const e = effortStats();
+  heading('Preparation effort');
+  table(['Measure', 'Value'], [
+    ['Checklist items checked', `${e.checked} of ${e.total} (${pct(e.checked, e.total)}%), by ${e.checkers} ${e.checkers === 1 ? 'person' : 'people'}`],
+    ['Staff trained on equipment', `${e.people} ${e.people === 1 ? 'person' : 'people'}, ${e.sessions} training session${e.sessions === 1 ? '' : 's'}, ${Math.round(e.hours * 10) / 10} hours; ${e.competent} signed off as competent`],
+    ['Machines in the equipment register', `${e.machines} (${e.machinesWithTraining} with training recorded, ${e.inUse} in clinical use)`],
+    ['Policies and guidelines', `${e.polApproved} approved of ${e.polNeeded} needed`],
+    ['Team findings', `${e.fResolved} resolved of ${e.fTotal}`],
+  ], { columnStyles: { 0: { cellWidth: 65, fontStyle: 'bold' } } });
+
+  // Areas
+  heading('Readiness by area');
+  table(['Area', 'Must-haves done', 'Ready', 'Problems', 'Not checked', 'Readiness'], areas().map(([a, its]) => {
+    const x = stats(its); return [a, `${x.mustDone}/${x.must}`, x.ready, x.problem, x.notChecked, `${pct(x.mustDone, x.must)}%`];
+  }), { columnStyles: { 1: { halign: 'center' }, 2: { halign: 'center' }, 3: { halign: 'center' }, 4: { halign: 'center' }, 5: { halign: 'center', fontStyle: 'bold' } } });
+
+  // Risk matrix
+  if (y > 190) { pdf.addPage(); y = 18; }
+  heading('Risk matrix (open items and findings)');
+  const openItems = state.items.filter(itemOpen); const openF = state.findings.filter(findingOpen);
+  const cw = 24; const ch = 11; const x0 = M + 30;
+  pdf.setFontSize(8);
+  for (let l = 5; l >= 1; l--) {
+    const yy = y + (5 - l) * ch;
+    pdf.setTextColor(80); pdf.setFont('helvetica', 'normal'); pdf.text(`${l} ${LIKELIHOOD[l]}`, M, yy + 7);
+    for (let i = 1; i <= 5; i++) {
+      const n = openItems.filter((x) => itemLik(x) === l && itemImpact(x) === i).length + openF.filter((x) => (x.likelihood || 3) === l && (x.impact || 3) === i).length;
+      const c = BANDC[band(l * i)];
+      pdf.setFillColor(...(n ? c : c.map((v) => Math.round(v + (255 - v) * 0.75))));
+      pdf.rect(x0 + (i - 1) * cw, yy, cw - 1, ch - 1, 'F');
+      if (n) { pdf.setTextColor(255); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(10); pdf.text(String(n), x0 + (i - 1) * cw + cw / 2 - 0.5, yy + 6.5, { align: 'center' }); pdf.setFontSize(8); }
+    }
+  }
+  pdf.setTextColor(80); pdf.setFont('helvetica', 'normal');
+  for (let i = 1; i <= 5; i++) pdf.text(`${i} ${IMPACT[i]}`, x0 + (i - 1) * cw + cw / 2 - 0.5, y + 5 * ch + 4, { align: 'center' });
+  pdf.text('Rows: likelihood. Columns: impact.', M, y + 5 * ch + 9);
+  y += 5 * ch + 15;
+  const { c: rc, f: rf } = riskCounts();
+  para(`Open checklist items by risk level: ${BANDS.map((b) => `${b} ${rc[b]}`).join(', ')}. Open findings: ${BANDS.map((b) => `${b} ${rf[b]}`).join(', ')}. Score = impact × likelihood (Critical 20–25, High 10–16, Medium 5–9, Low 1–4).`);
+
+  // Findings
+  if (state.findings.length) {
+    heading('Team findings (risk register)');
+    table(['Topic', 'Finding', 'Rating', 'Score', 'Status', 'Follow up', 'Owner / due'], state.findings.map((f) => [f.title, f.finding, f.rating || '', findingScore(f), f.status || 'Open', f.dept || '', [f.owner, f.due && fmtDate(f.due)].filter(Boolean).join(' · ')]),
+      { columnStyles: { 0: { cellWidth: 26, fontStyle: 'bold' }, 1: { cellWidth: 55 }, 3: { halign: 'center' } },
+        didParseCell: (d) => { if (d.section === 'body' && d.column.index === 2 && BANDC[d.cell.raw]) { d.cell.styles.textColor = BANDC[d.cell.raw]; d.cell.styles.fontStyle = 'bold'; } } });
+  }
+
+  // Problems + critical open
+  const probs = state.items.filter((i) => i.status === 'Problem');
+  heading(`Open problems (${probs.length})`);
+  if (probs.length) table(['ID', 'Item', 'Area', 'Risk', 'Follow up', 'Fix by'], probs.map((i) => [i.id, i.item, i.area, `${band(itemScore(i))} ${itemScore(i)}`, i.dept || '', [i.fix_owner, i.fix_due && fmtDate(i.fix_due)].filter(Boolean).join(' · ')]),
+    { columnStyles: { 0: { cellWidth: 16 }, 1: { cellWidth: 60 } } });
+  else para('No open problems.');
+  const crit = openItems.filter((i) => i.status !== 'Problem' && band(itemScore(i)) === 'Critical');
+  if (crit.length) {
+    heading(`Critical-risk items not yet checked (${crit.length})`);
+    table(['ID', 'Item', 'Area', 'Possible risk if not met', 'Follow up'], crit.map((i) => [i.id, i.item, i.area, i.risk || '', i.dept || '']), { columnStyles: { 0: { cellWidth: 16 }, 1: { cellWidth: 52 } } });
+  }
+
+  // Equipment
+  heading(`Equipment register (${state.equipment.length})`);
+  if (state.equipment.length) table(['Machine', 'Modality', 'Make / model', 'Serial', 'Installed', 'Status', 'Staff trained', 'Specifications'], state.equipment.map((m) => [m.name, m.modality || '', [m.manufacturer, m.model].filter(Boolean).join(' '), m.serial || '', m.installDate ? fmtDate(m.installDate) : '', m.status || '', new Set(trainingFor(m.id).map((t) => (t.staff || '').toLowerCase())).size, m.specs || '']),
+    { columnStyles: { 0: { fontStyle: 'bold', cellWidth: 24 }, 6: { halign: 'center' }, 7: { cellWidth: 42 } } });
+  else para('No machines registered.');
+
+  // Training
+  heading(`Staff training log (${state.training.length} session${state.training.length === 1 ? '' : 's'})`);
+  if (state.training.length) table(['Staff', 'Role', 'Machine', 'Date', 'Hours', 'Type', 'Trainer', 'Competent'], state.training.map((t) => [t.staff, t.role || '', eqName(t.equipmentId), fmtDate(t.date), t.hours || '', t.type || '', t.trainer || '', t.competent ? 'Yes' : 'No']),
+    { columnStyles: { 4: { halign: 'center' }, 7: { halign: 'center' } } });
+  else para('No training recorded yet.');
+
+  // Policies
+  heading(`Policies and guidelines (${e.polApproved} of ${e.polNeeded} approved)`);
+  if (state.policies.length) table(['Category', 'Policy', 'Status', 'Owner', 'Due / approved'], state.policies.map((x) => [x.category || '', x.title, x.status, x.owner || '', x.status === 'Approved' ? (x.approvedDate ? 'Approved ' + fmtDate(x.approvedDate) : 'Approved') : (x.dueDate ? 'Due ' + fmtDate(x.dueDate) : '')]),
+    { columnStyles: { 0: { cellWidth: 30 }, 1: { cellWidth: 70 } },
+      didParseCell: (d) => { if (d.section === 'body' && d.column.index === 2) { d.cell.styles.fontStyle = 'bold'; d.cell.styles.textColor = d.cell.raw === 'Approved' ? [22, 163, 74] : d.cell.raw === 'Required' ? [220, 38, 38] : [100, 116, 139]; } } });
+  else para('No policies recorded.');
+
+  if (full) {
+    pdf.addPage(); y = 18;
+    heading(`Appendix: full checklist (${state.items.length} items)`);
+    const SC = { Ready: [22, 163, 74], Problem: [220, 38, 38], 'Not needed': [124, 58, 237], 'Not checked': [100, 116, 139] };
+    table(['ID', 'Area', 'Item', 'Level', 'Status', 'Checked', 'Risk'], state.items.map((i) => [i.id, i.area, i.item, i.level, i.status, [i.checked_by, i.date_checked].filter(Boolean).join(' · '), itemOpen(i) ? `${band(itemScore(i))} ${itemScore(i)}` : 'Closed']),
+      { styles: { fontSize: 7, cellPadding: 1.2 }, columnStyles: { 0: { cellWidth: 15 }, 1: { cellWidth: 24 }, 2: { cellWidth: 70 } },
+        didParseCell: (d) => { if (d.section === 'body' && d.column.index === 4 && SC[d.cell.raw]) { d.cell.styles.textColor = SC[d.cell.raw]; d.cell.styles.fontStyle = 'bold'; } } });
+  }
+
+  const pages = pdf.getNumberOfPages();
+  for (let k = 1; k <= pages; k++) {
+    pdf.setPage(k); pdf.setFontSize(8); pdf.setTextColor(140); pdf.setFont('helvetica', 'normal');
+    pdf.text(`Radiologytrack · ${today}`, M, 290); pdf.text(`Page ${k} of ${pages}`, W - M, 290, { align: 'right' });
+  }
+  pdf.save(`radiology-readiness-report-${new Date().toISOString().slice(0, 10)}.pdf`);
+  logActivity({ id: null, item: null }, 'exported a PDF report');
 }

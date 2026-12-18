@@ -131,6 +131,29 @@ service cloud.firestore {
       allow delete: if rtAdmin();
     }
 
+    // Equipment register, staff training records, and policies & guidelines.
+    match /rt_equipment/{eid} {
+      allow read: if rtViewer();
+      allow create, update: if rtEditor();
+      allow delete: if rtAdmin();
+    }
+    match /rt_training/{tid} {
+      allow read: if rtViewer();
+      allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;
+      allow update: if rtEditor() && request.resource.data.uid == resource.data.uid;
+      allow delete: if rtAdmin() || (rtEditor() && resource.data.uid == request.auth.uid);
+    }
+    match /rt_policies/{pid} {
+      allow read: if rtViewer();
+      allow create, update: if rtEditor();
+      allow delete: if rtAdmin();
+    }
+    // Which version of the built-in content has been loaded.
+    match /rt_meta/{mid} {
+      allow read: if rtViewer();
+      allow write: if rtAdmin();
+    }
+
     match /rt_activity/{aid} {
       allow read: if rtViewer();
       allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;

@@ -8,6 +8,10 @@ A mobile-friendly web app for checking whether the new radiology department is r
 - **Checklist**: all 544 items, searchable and filterable by area, status and Must/Should. Tap an item to set its status (Not checked, Ready, Problem, Not needed), record who fixes a problem and by when, and add comments.
 - **Problems**: everything marked Problem, plus must-have items still unchecked per area.
 - **Risks**: a colour-coded 5×5 risk matrix (impact × likelihood) of every open checklist item and team finding, plus the risk register of team findings. Each checklist item has a "possible risk if not met", an impact rating and a suggested department to follow up.
+- **Equipment & training**: register of machines with specifications, and a log of staff trained on each machine (date, hours, trainer, competency sign-off).
+- **Policies & guidelines**: required policies with status (Required, Drafting, Under review, Approved), owner, dates and a link to the document. Starts with 39 suggested policies.
+- **Preparation effort** on the Overview: checks done, staff trained, training hours, machines, policies approved.
+- **PDF report**: one tap builds an A4 report (summary, effort, areas, risk matrix, findings, problems, equipment, training, policies, optional full checklist).
 - **General comments per area**: choose an area in the Checklist to see and add comments about that area as a whole.
 - **Activity**: who changed what, and when.
 - **Team** (admin only): approve people who request access and set their role.
@@ -26,7 +30,7 @@ The admin is the account set in `public/firebase-config.js` (`ADMIN_EMAIL`) and 
 
 ## How it is built
 
-- Plain HTML, CSS and JavaScript in `public/` (no build step).
+- Plain HTML, CSS and JavaScript in `public/`. The Firebase SDK and the PDF library are pre-bundled in `public/vendor/` by `scripts/build-vendor.sh` (only needed when upgrading them).
 - Firebase Authentication (email/password and Google) and Cloud Firestore for data.
 - Firebase Hosting serves the site.
 
@@ -38,6 +42,8 @@ Data in Firestore:
 - `rt_items/{id}/comments/{commentId}`
 - `rt_risks/{id}` (+ `comments`): team findings in the risk register
 - `rt_areas/{areaKey}/comments/{id}`: general comments per area
+- `rt_equipment/{id}`, `rt_training/{id}`, `rt_policies/{id}`
+- `rt_meta/seed`: which version of the built-in content is loaded
 - `rt_activity/{id}`: change log
 - `rt_users/{uid}`: name, email, role
 
