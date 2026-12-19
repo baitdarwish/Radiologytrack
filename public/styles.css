@@ -467,3 +467,17 @@ main { padding-bottom: calc(var(--nav-h) + var(--safe-b) + 40px); }
 .section-title .btn { font-size: 13px; }
 .tabs .tab { padding: 10px 4px; }
 .mach-card .meta { display: flex; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-top: 2px; }
+
+/* Quick status buttons on each checklist row */
+.item { align-items: center; }
+.item .dot { align-self: flex-start; }
+.qa { display: flex; gap: 6px; flex: none; }
+.qa-btn { width: 40px; height: 40px; border-radius: 12px; border: 1.5px solid var(--border); background: var(--surface); cursor: pointer;
+  font-size: 18px; font-weight: 800; display: grid; place-items: center; color: var(--muted); transition: background .15s, color .15s, border-color .15s, transform .05s; }
+.qa-btn:active { transform: scale(.92); }
+.qa-btn.ok:hover { border-color: var(--ready); color: var(--ready); }
+.qa-btn.bad:hover { border-color: var(--problem); color: var(--problem); }
+.qa-btn.ok.on { background: var(--ready); border-color: var(--ready); color: #fff; }
+.qa-btn.bad.on { background: var(--problem); border-color: var(--problem); color: #fff; }
+.qa-btn:disabled { opacity: .6; }
+.item:focus-visible { outline: 3px solid color-mix(in srgb, var(--brand-2) 50%, transparent); outline-offset: 2px; }

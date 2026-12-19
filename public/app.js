@@ -532,13 +532,15 @@ function areaCard(area, its) {
 }
 
 function itemRow(i) {
-  return `<button class="item ${stCls(i.status)}" data-item="${esc(i.id)}">
+  return `<div class="item ${stCls(i.status)}" data-item="${esc(i.id)}" role="button" tabindex="0">
     <span class="dot"></span>
     <span class="body"><span class="title">${esc(i.item)}</span>
       <span class="sub"><span>${esc(i.id)}</span><span class="tag ${i.level === 'Must' ? 'must' : 'should'}">${esc(i.level)}</span>
       <span class="tag dom" style="--dc:${domainColor(domainOf(i))}">${esc(domainOf(i))}</span><span class="tag status">${esc(i.status)}</span>${itemOpen(i) ? riskChip(itemScore(i)) : ''}${i.checked_by ? `<span>${esc(i.checked_by)} · ${esc(i.date_checked || '')}</span>` : ''}
       ${i.status === 'Problem' && i.fix_owner ? `<span>Fix: ${esc(i.fix_owner)}${i.fix_due ? ' by ' + esc(fmtDate(i.fix_due)) : ''}</span>` : ''}</span>
-    </span></button>`;
+    </span>${canEdit() ? `<span class="qa">
+      <button class="qa-btn ok ${i.status === 'Ready' ? 'on' : ''}" data-quick="Ready" data-qid="${esc(i.id)}" aria-label="${i.status === 'Ready' ? 'Undo ready' : 'Mark ready'}" title="${i.status === 'Ready' ? 'Ready (tap to undo)' : 'Mark ready'}">✓</button>
+      <button class="qa-btn bad ${i.status === 'Problem' ? 'on' : ''}" data-quick="Problem" data-qid="${esc(i.id)}" aria-label="Mark problem" title="Mark problem">!</button></span>` : ''}</div>`;
 }
 
 function filtered() {
@@ -567,7 +569,7 @@ function viewChecklist(main, keep) {
   }
   if (!keep || !$('#cl-list')) {
     main.innerHTML = `
-    <div class="page-head"><div><h1>Checklist</h1><p>Tap an item to update it</p></div>
+    <div class="page-head"><div><h1>Checklist</h1><p>${canEdit() ? 'Tap ✓ to mark ready, ! for a problem, or the item for details' : 'Tap an item to see its details'}</p></div>
       ${isAdmin() ? `<div style="display:flex;gap:8px"><button class="btn small" id="show-deleted">${state.showDeleted ? 'Back to checklist' : `Deleted items (${state.deletedItems.length})`}</button><button class="btn small primary" id="add-item">+ Item</button></div>` : ''}</div>
     <div class="toolbar">
       <div class="search">${ICONS.search}<input class="input" id="q" placeholder="Search items, IDs, names…" value="${esc(f.q)}" autocomplete="off"></div>
@@ -765,7 +767,7 @@ async function setStatus(it, status) {
     document.querySelectorAll('.seg [data-st]').forEach((b) => b.classList.toggle('on', b.dataset.st === status));
     $('#fix-box')?.classList.toggle('hidden', status !== 'Problem');
     updateScoreBox(it);
-    $('#checked-line').innerHTML = patch.checked_by ? `Last checked by <b>${esc(patch.checked_by)}</b> on ${esc(patch.date_checked)}` : 'Not checked yet';
+    if ($('#checked-line')) $('#checked-line').innerHTML = patch.checked_by ? `Last checked by <b>${esc(patch.checked_by)}</b> on ${esc(patch.date_checked)}` : 'Not checked yet';
     toast(`${it.id}: ${status}`);
   } catch (e) { toast(friendlyError(e)); }
 }
@@ -2015,3 +2017,25 @@ function openAccessory(m, v) {
     try { await deleteDoc(doc(db, 'rt_equipment', m.id)); closeSheet(); toast('Accessory deleted'); } catch (e) { toast(friendlyError(e)); }
   });
 }
+
+
+/* ---------- Quick status buttons on item rows ---------- */
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-quick]');
+  if (!b) return;
+  e.stopPropagation(); e.preventDefault();
+  const it = state.items.find((i) => i.id === b.dataset.qid);
+  if (!it || !canEdit() || b.disabled) return;
+  const want = b.dataset.quick;
+  const next = it.status === want ? 'Not checked' : want;
+  const row = b.closest('.item');
+  row?.querySelectorAll('.qa-btn').forEach((x) => { x.disabled = true; x.classList.toggle('on', x.dataset.quick === next); });
+  await setStatus(it, next);
+  row?.querySelectorAll('.qa-btn').forEach((x) => { x.disabled = false; });
+  if (next === 'Problem') openItem(it.id);
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const row = e.target.closest?.('.item[role="button"]');
+  if (row && e.target === row) { e.preventDefault(); row.click(); }
+});
