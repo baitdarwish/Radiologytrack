@@ -11,6 +11,6 @@ npx esbuild firebase-entry.js --bundle --minify --format=esm --target=es2020 --o
 npx esbuild pdf-entry.js --bundle --minify --format=esm --target=es2020 \
   --external:html2canvas --external:dompurify --external:canvg --outfile=pdf.js
 cd - >/dev/null
-cp "$TMP/firebase.js" public/vendor/firebase-13.5.1.js
+cp "$TMP/firebase.js" public/vendor/firebase-13.5.1-r2.js
 cp "$TMP/pdf.js" public/vendor/pdf-4.2.1.js
-echo "Done. If you change versions, update the file names in public/fb.js, public/app.js and public/index.html."
+echo "Done. The bundle is cached for a year, so bump the -rN suffix in the file name (here, public/fb.js and public/index.html) whenever it changes."

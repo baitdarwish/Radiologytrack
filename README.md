@@ -12,7 +12,9 @@ A mobile-friendly web app for checking whether the new radiology department is r
 - **Policies & guidelines**: required policies with status (Required, Drafting, Under review, Approved), owner, dates and a link to the document. Starts with 39 suggested policies.
 - **Preparation effort** on the Overview: checks done, staff trained, training hours, machines, policies approved.
 - **PDF report**: one tap builds an A4 report (summary, effort, areas, risk matrix, findings, problems, equipment, training, policies, optional full checklist).
-- **General comments per area**: choose an area in the Checklist to see and add comments about that area as a whole.
+- **Area pages**: tap an area on the Overview to see its dated notes (Progress, Issue, Decision, Handover, General), its items and its full change history.
+- **Editing the checklist** (admins): edit any item's text, area, category, level, risk and department; add new items; delete items (kept in history and restorable from Checklist → Deleted items). Each item has a change history.
+- **Training attendees from the Duty rota**: staff names are copied from the Rota app's `staff` collection into `rt_staff` when an admin opens the app (or presses "Sync from Duty rota" on the Team page). The training form lets you tick several attendees at once.
 - **Activity**: who changed what, and when.
 - **Team** (admin only): approve people who request access and set their role.
 - Export the whole checklist to CSV from the Overview page or the account menu.
@@ -41,7 +43,9 @@ Data in Firestore:
 - `rt_items/{id}`: one checklist item (area, category, level, item, expected, status, checked_by, date_checked, fix_owner, fix_due)
 - `rt_items/{id}/comments/{commentId}`
 - `rt_risks/{id}` (+ `comments`): team findings in the risk register
-- `rt_areas/{areaKey}/comments/{id}`: general comments per area
+- `rt_notes/{id}`: dated notes per area (kind, date, text, area, author)
+- `rt_staff/{id}`: staff names copied from the Duty rota
+- `rt_areas/{areaKey}/comments/{id}`: older general comments per area (still shown on the area page)
 - `rt_equipment/{id}`, `rt_training/{id}`, `rt_policies/{id}`
 - `rt_meta/seed`: which version of the built-in content is loaded
 - `rt_activity/{id}`: change log

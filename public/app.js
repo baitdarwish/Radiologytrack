@@ -3,7 +3,7 @@ import {
   sendPasswordResetEmail, signOut, updateProfile, GoogleAuthProvider, signInWithPopup,
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, updateDoc, addDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit,
-  serverTimestamp, writeBatch, getDocs,
+  serverTimestamp, writeBatch, getDocs, where,
 } from './fb.js';
 import { firebaseConfig, ADMIN_EMAIL } from './firebase-config.js';
 
@@ -44,6 +44,7 @@ const state = {
   user: null, profile: null,
   items: [], itemsLoaded: false, activity: [], users: [], findings: [], riskCell: null,
   equipment: [], training: [], policies: [], seedVersion: null, eqTab: 'machines', polFilter: 'All',
+  allItems: [], deletedItems: [], notes: [], staff: [], areaTab: 'notes', showDeleted: false,
   filters: { q: '', area: 'All', status: 'All', level: 'All', risk: 'All' },
   unsub: [], authMode: 'signin', menuOpen: false,
 };
@@ -239,7 +240,9 @@ onAuthStateChanged(auth, (user) => {
 
 function startData() {
   state.unsub.push(onSnapshot(collection(db, 'rt_items'), (snap) => {
-    state.items = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
+    state.allItems = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
+    state.items = state.allItems.filter((i) => !i.deleted);
+    state.deletedItems = state.allItems.filter((i) => i.deleted);
     state.itemsLoaded = true;
     route(true);
   }, (e) => toast(friendlyError(e))));
@@ -254,6 +257,9 @@ function startData() {
     if (pages.includes(currentRoute().page)) route(true);
     if (openSheetRefresh) openSheetRefresh();
   }, () => {}));
+  sub('rt_notes', 'notes', (a, b) => (b.date || '').localeCompare(a.date || '') || tsMs(b.createdAt) - tsMs(a.createdAt), ['area', 'home']);
+  sub('rt_staff', 'staff', (a, b) => (a.group || '').localeCompare(b.group || '') || (a.order ?? 999) - (b.order ?? 999) || (a.name || '').localeCompare(b.name || ''), ['team']);
+  if (isAdmin()) setTimeout(() => syncRotaStaff(true), 3000);
   sub('rt_equipment', 'equipment', (a, b) => (a.order ?? 99) - (b.order ?? 99) || (a.name || '').localeCompare(b.name || ''), ['equipment', 'home']);
   sub('rt_training', 'training', (a, b) => (b.date || '').localeCompare(a.date || ''), ['equipment', 'home']);
   sub('rt_policies', 'policies', (a, b) => (a.order ?? 999) - (b.order ?? 999) || (a.title || '').localeCompare(b.title || ''), ['policies', 'home']);
@@ -363,8 +369,9 @@ function route(dataChanged = false) {
   if (!state.profile || !['admin', 'editor', 'viewer'].includes(state.profile.role)) return;
   renderShell();
   const { page, arg } = currentRoute();
-  document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.page === page
-    || (a.dataset.page === 'more' && !navLinks().slice(0, 4).some(([k]) => k === page))));
+  const navPage = page === 'area' ? 'home' : page;
+  document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.page === navPage
+    || (a.dataset.page === 'more' && !navLinks().slice(0, 4).some(([k]) => k === navPage))));
   const main = $('#main');
   const key = page + '|' + arg;
   // Keep scroll + search focus when only data changed on the checklist page.
@@ -378,6 +385,7 @@ function route(dataChanged = false) {
   else if (page === 'risks') main.innerHTML = viewRisks();
   else if (page === 'team' && isAdmin()) main.innerHTML = viewTeam();
   else if (page === 'equipment') main.innerHTML = viewEquipment();
+  else if (page === 'area') { main.innerHTML = viewArea(arg); bindArea(main, arg); }
   else if (page === 'policies') main.innerHTML = viewPolicies();
   else { location.hash = '#/home'; return; }
   bindCommon(main);
@@ -400,6 +408,11 @@ function bindCommon(root) {
     catch (e) { toast(friendlyError(e)); }
   }));
   $('#csv-btn', root)?.addEventListener('click', exportCsv);
+  $('#show-deleted', root)?.addEventListener('click', () => { state.showDeleted = !state.showDeleted; route(); });
+  $('#add-item', root)?.addEventListener('click', () => openItemEditor(null, state.filters.area !== 'All' ? state.filters.area : undefined));
+  $('#sync-rota', root)?.addEventListener('click', () => { rotaSynced = false; syncRotaStaff(false); });
+  root.querySelectorAll('[data-qs]').forEach((el) => el.addEventListener('click', () => { state.filters = { q: '', area: 'All', status: el.dataset.qs, level: 'All', risk: 'All' }; }));
+  root.querySelectorAll('[data-restore]').forEach((el) => el.addEventListener('click', () => restoreItem(el.dataset.restore)));
   $('#pdf-btn', root)?.addEventListener('click', exportPdf);
   $('#sync-btn', root)?.addEventListener('click', syncSeed);
   root.querySelectorAll('[data-eq]').forEach((el) => el.addEventListener('click', () => openEquipment(el.dataset.eq)));
@@ -461,37 +474,56 @@ function viewHome() {
   const p = pct(s.mustDone, s.must);
   const go = s.mustDone === s.must && s.must > 0;
   const recentProblems = state.items.filter((i) => i.status === 'Problem').slice(0, 5);
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   return `
-  <div class="page-head"><div><h1>Overview</h1><p>Readiness of the new radiology department</p></div>
-    <div style="display:flex;gap:8px"><button class="btn small primary" id="pdf-btn">${ICONS.download} PDF report</button><button class="btn small" id="csv-btn">CSV</button></div></div>
+  <section class="hero-xl ${go ? 'go' : ''}">
+    <div class="hero-top">
+      <div><div class="hero-kicker">${greet}, ${esc(displayName().split(' ')[0])}</div>
+        <h1>${go ? 'The department is ready to open' : 'Department readiness'}</h1>
+        <p>${s.mustDone} of ${s.must} must-have items ready${s.mustProblem ? ` · ${s.mustProblem} must-have problem${s.mustProblem > 1 ? 's' : ''}` : ''}</p></div>
+      <div class="ring big" style="--p:${p}"><span>${p}<small>%</small></span></div>
+    </div>
+    <div class="hero-stats">
+      <a href="#/checklist" data-qs="Ready"><b>${s.ready}</b><span>Ready</span></a>
+      <a href="#/problems"><b>${s.problem}</b><span>Problems</span></a>
+      <a href="#/checklist" data-qs="Not checked"><b>${s.notChecked}</b><span>To check</span></a>
+      <a href="#/checklist"><b>${pct(s.done, s.total)}%</b><span>All items</span></a>
+    </div>
+    <div class="hero-actions"><button class="btn glass" id="pdf-btn">${ICONS.download} PDF report</button><button class="btn glass" id="csv-btn">CSV</button></div>
+  </section>
   ${updateNotice()}
-  <div class="card hero ${go ? 'go' : ''}">
-    <div class="ring" style="--p:${p}"><span>${p}%</span></div>
-    <div><h2>${go ? 'Ready to open' : 'Not ready to open yet'}</h2>
-    <p>${s.mustDone} of ${s.must} must-have items are ready or not needed.${s.mustProblem ? ` ${s.mustProblem} must-have item${s.mustProblem > 1 ? 's have' : ' has'} a problem.` : ''}</p></div>
-  </div>
-  <div class="grid kpis" style="margin-top:12px">
-    <div class="card kpi ready"><div class="label">Ready</div><div class="value">${s.ready}</div></div>
-    <div class="card kpi problem"><div class="label">Problems</div><div class="value">${s.problem}</div></div>
-    <div class="card kpi"><div class="label">Not checked</div><div class="value">${s.notChecked}</div></div>
-    <div class="card kpi"><div class="label">All items done</div><div class="value">${pct(s.done, s.total)}<small>%</small></div></div>
+  <div class="section-title">Areas</div>
+  <div class="grid areas">
+    ${areas().map(([area, its]) => areaCard(area, its)).join('')}
   </div>
   ${recentProblems.length ? `<div class="section-title">Open problems</div>${recentProblems.map(itemRow).join('')}
     ${s.problem > 5 ? `<a class="btn small" href="#/problems">See all ${s.problem} problems</a>` : ''}` : ''}
   ${effortSection()}
-  ${riskSummaryCard()}
-  <div class="section-title">By area</div>
-  <div class="grid areas">
-    ${areas().map(([area, its]) => {
-      const a = stats(its);
-      const ap = pct(a.mustDone, a.must);
-      return `<button class="card area-card" data-area="${esc(area)}">
-        <div class="top"><h3>${esc(area)}</h3><span class="pct" style="color:${ap === 100 ? 'var(--ready)' : 'inherit'}">${ap}%</span></div>
-        ${bar(a)}
-        <div class="meta"><span>${a.mustDone}/${a.must} must-haves</span>${a.problem ? `<span style="color:var(--problem);font-weight:700">${a.problem} problem${a.problem > 1 ? 's' : ''}</span>` : ''}<span>${a.notChecked} to check</span></div>
-      </button>`;
-    }).join('')}
-  </div>`;
+  ${riskSummaryCard()}`;
+}
+
+const AREA_STYLE = [
+  [/^CT/, 'CT', '#0ea5e9'], [/^MRI/, 'MR', '#8b5cf6'], [/^X-ray/, 'XR', '#14b8a6'], [/^Mobile/, 'MX', '#06b6d4'],
+  [/^Ultrasound/, 'US', '#f59e0b'], [/^Mammo/, 'MG', '#ec4899'], [/^Bone|DEXA/, 'DX', '#84cc16'], [/^Crash/, '✚', '#ef4444'], [/^Department/, '🏥', '#6366f1'],
+];
+function areaBadge(area) {
+  const m = AREA_STYLE.find(([re]) => re.test(area));
+  const [abbr, color] = m ? [m[1], m[2]] : [area.slice(0, 2).toUpperCase(), '#64748b'];
+  const num = (area.match(/\d+$/) || [''])[0];
+  return `<span class="area-badge" style="--ac:${color}">${abbr}${num ? `<sub>${num}</sub>` : ''}</span>`;
+}
+function areaCard(area, its) {
+  const a = stats(its);
+  const ap = pct(a.mustDone, a.must);
+  const nNotes = state.notes.filter((n) => n.area === area).length;
+  return `<a class="card area-card" href="#/area/${encodeURIComponent(area)}">
+    <div class="ac-top">${areaBadge(area)}<div class="ac-title"><h3>${esc(area)}</h3>
+      <div class="meta"><span>${a.mustDone}/${a.must} must-haves</span>${a.problem ? `<span class="warn-txt">${a.problem} problem${a.problem > 1 ? 's' : ''}</span>` : ''}</div></div>
+      <div class="ring small ${ap === 100 ? 'done' : ''}" style="--p:${ap}"><span>${ap}%</span></div></div>
+    ${bar(a)}
+    <div class="meta ac-foot"><span>${a.notChecked} to check</span><span>💬 ${nNotes} note${nNotes === 1 ? '' : 's'}</span></div>
+  </a>`;
 }
 
 function itemRow(i) {
@@ -519,9 +551,18 @@ function viewChecklist(main, keep) {
   if (!state.itemsLoaded) { main.innerHTML = '<div class="boot" style="min-height:40vh"><div class="spinner"></div></div>'; return; }
   const f = state.filters;
   const areaNames = ['All', ...areas().map(([a]) => a)];
+  if (state.showDeleted && isAdmin()) {
+    main.innerHTML = `<div class="page-head"><div><h1>Deleted items</h1><p>Removed from the checklist and the figures, kept for the record</p></div>
+      <button class="btn small" id="show-deleted">Back to checklist</button></div>
+      ${state.deletedItems.length ? state.deletedItems.map((i) => `<div class="item st-Not-checked"><span class="dot"></span><span class="body"><span class="title">${esc(i.item)}</span>
+        <span class="sub"><span>${esc(i.id)} · ${esc(i.area)}</span><span>Deleted by ${esc(i.deletedBy || '')} ${esc(fmtTime(i.deletedAt))}</span></span></span>
+        <button class="btn small" data-restore="${esc(i.id)}">Restore</button></div>`).join('') : '<div class="card empty">No deleted items.</div>'}`;
+    return;
+  }
   if (!keep || !$('#cl-list')) {
     main.innerHTML = `
-    <div class="page-head"><div><h1>Checklist</h1><p>Tap an item to update it</p></div></div>
+    <div class="page-head"><div><h1>Checklist</h1><p>Tap an item to update it</p></div>
+      ${isAdmin() ? `<div style="display:flex;gap:8px"><button class="btn small" id="show-deleted">${state.showDeleted ? 'Back to checklist' : `Deleted items (${state.deletedItems.length})`}</button><button class="btn small primary" id="add-item">+ Item</button></div>` : ''}</div>
     <div class="toolbar">
       <div class="search">${ICONS.search}<input class="input" id="q" placeholder="Search items, IDs, names…" value="${esc(f.q)}" autocomplete="off"></div>
       <div class="chips" id="status-chips">${['All', ...STATUSES].map((s) => `<button class="chip ${f.status === s ? 'on' : ''}" data-s="${esc(s)}">${esc(s)}</button>`).join('')}</div>
@@ -599,6 +640,9 @@ function viewTeam() {
   <div class="card" style="margin-bottom:12px"><div class="small meta-line">
     <b>Admin</b>: everything, including approving people. <b>Editor</b>: update statuses, owners and comments. <b>Viewer</b>: read only.
     New people sign up at this same web address using <i>Request access</i>.</div></div>
+  <div class="card" style="margin-bottom:12px"><div class="list-row"><div class="grow"><div class="name">Staff from the Duty rota</div>
+    <div class="small">${rotaNames().length} active staff available for training records. Synced automatically when you open the app.</div></div>
+    <button class="btn small" id="sync-rota">Sync now</button></div></div>
   <div class="card">${users.map((u) => `
     <div class="list-row">
       <div class="avatar" style="flex:none">${esc(initials(u.name))}</div>
@@ -633,7 +677,8 @@ function openItem(id) {
     <div class="grab"></div>
     <div class="sheet-head">
       <div><div class="meta-line">${esc(it.id)} · ${esc(it.area)} · ${esc(it.category)} <span class="tag ${it.level === 'Must' ? 'must' : 'should'}">${esc(it.level)}</span></div>
-      <h2>${esc(it.item)}</h2></div>
+      <h2>${esc(it.item)}</h2>
+      ${isAdmin() ? `<div class="sheet-actions"><button class="btn small" id="it-edit">✏️ Edit item</button><button class="btn small danger" id="it-del">Delete</button></div>` : ''}</div>
       <button class="close" aria-label="Close">✕</button>
     </div>
     <div class="expected"><b>What ready looks like</b>${esc(it.expected)}</div>
@@ -662,9 +707,13 @@ function openItem(id) {
     <div class="section-title" style="margin-top:18px">Comments</div>
     <div class="comments" id="comments"><div class="meta-line">Loading…</div></div>
     ${editable ? `<form class="comment-form" id="comment-form"><textarea class="input" id="comment-text" placeholder="Add a comment" rows="1"></textarea><button class="btn primary" type="submit">Post</button></form>` : ''}
+    <details class="history-box" id="hist-box"><summary>🕘 Change history</summary><div id="hist-list" class="timeline"><div class="meta-line">Loading…</div></div></details>
   </div>`;
   root.querySelector('.sheet-backdrop').addEventListener('click', closeSheet);
   root.querySelector('.close').addEventListener('click', closeSheet);
+  $('#it-edit')?.addEventListener('click', () => openItemEditor(it.id));
+  $('#it-del')?.addEventListener('click', () => deleteItem(it));
+  $('#hist-box').addEventListener('toggle', (e) => { if (e.target.open) loadItemHistory(it); }, { once: true });
   document.addEventListener('keydown', function onEsc(e) { if (e.key === 'Escape') { closeSheet(); document.removeEventListener('keydown', onEsc); } });
 
   if (editable) {
@@ -692,7 +741,7 @@ function openItem(id) {
 
 async function logActivity(it, text) {
   try {
-    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), itemId: it.id, itemTitle: it.item, text, at: serverTimestamp() });
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), itemId: it.id || null, itemTitle: it.item || null, area: it.area || null, text, at: serverTimestamp() });
   } catch (e) { /* activity is best-effort */ }
 }
 
@@ -1033,22 +1082,12 @@ function renderComments(snap, pathParts, boxSel = '#comments') {
 let areaUnsub = null; let areaSubKey = null; let areaComments = []; let areaOpen = true;
 function drawAreaNotes() {
   const host = $('#area-notes');
-  const area = state.filters.area;
   if (!host) return;
-  if (area === 'All') {
-    host.innerHTML = '';
-    if (areaUnsub) { areaUnsub(); areaUnsub = null; areaSubKey = null; }
-    return;
-  }
-  const key = areaKey(area);
-  if (areaSubKey !== key) {
-    if (areaUnsub) areaUnsub();
-    areaSubKey = key; areaComments = [];
-    areaUnsub = onSnapshot(query(collection(db, 'rt_areas', key, 'comments'), orderBy('createdAt', 'asc')), (snap) => {
-      areaComments = snap; paintAreaNotes(area);
-    }, () => {});
-  }
-  paintAreaNotes(area);
+  const area = state.filters.area;
+  if (area === 'All') { host.innerHTML = ''; return; }
+  const n = state.notes.filter((x) => x.area === area).length;
+  host.innerHTML = `<a class="card area-link" href="#/area/${encodeURIComponent(area)}">${areaBadge(area)}<span class="grow"><b>${esc(area)}: notes & history</b><br>
+    <span class="meta-line">${n} note${n === 1 ? '' : 's'} · progress log, decisions and every change</span></span><span class="chev">›</span></a>`;
 }
 function paintAreaNotes(area) {
   const host = $('#area-notes');
@@ -1308,18 +1347,55 @@ function openTraining(id, presetEq) {
   if (id && !t) return;
   if (!state.equipment.length) { toast('Add a machine first'); return; }
   const v = t || { staff: '', role: 'Radiographer', equipmentId: presetEq || state.equipment[0].id, date: new Date().toISOString().slice(0, 10), hours: '', type: TRAINING_TYPES[0], trainer: '', competent: false };
-  const names = [...new Set(state.training.map((x) => x.staff).filter(Boolean))].sort();
+  const names = [...new Set([...rotaNames().map((x) => x.name), ...state.training.map((x) => x.staff).filter(Boolean)])].sort();
+  const groups = new Map();
+  rotaNames().forEach((x) => { const g = x.group || 'Duty rota'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(x); });
+  const picker = `<div class="field"><label>Attendees <span class="meta-line">(tick everyone who attended)</span></label>
+    ${rotaNames().length ? `<input class="input" id="t-search" placeholder="Search the Duty rota…" autocomplete="off" style="margin-bottom:8px">
+    <div class="picker" id="t-picker">${[...groups.entries()].map(([g, ppl]) => `<div class="pk-group" data-g="${esc(g)}"><div class="pk-title">${esc(g)}</div>
+      ${ppl.map((x) => `<label class="pk-item" data-name="${esc(x.name.toLowerCase())}"><input type="checkbox" value="${esc(x.name)}">${esc(x.name)}</label>`).join('')}</div>`).join('')}</div>`
+      : `<div class="meta-line" style="margin-bottom:6px">${isAdmin() ? 'The Duty rota staff list has not been loaded yet. Open Team → "Sync staff from Duty rota".' : 'The Duty rota staff list is not available yet; type names below.'}</div>`}
+    <input class="input" id="t-other" list="staff-list" placeholder="Someone not on the rota? Type names, separated by commas" style="margin-top:8px">
+    <div class="meta-line" id="t-count" style="margin-top:6px"></div></div>`;
   const root = sheetShell(t ? 'Training record' : 'Record training', t ? `${esc(eqName(t.equipmentId))}` : 'Staff trained on a machine', `
-    ${fld('t-staff', 'Staff member', v.staff, { list: 'staff-list', ph: 'Full name' })}<datalist id="staff-list">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-    <div class="two">${fld('t-role', 'Role', v.role, { options: STAFF_ROLES })}
+    ${t ? fld('t-staff', 'Staff member', v.staff, { list: 'staff-list', ph: 'Full name' }) : picker}<datalist id="staff-list">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    <div class="two">${fld('t-role', t ? 'Role' : 'Role (for all ticked)', v.role, { options: STAFF_ROLES })}
       <div class="field"><label for="t-eq">Machine</label><select class="input" id="t-eq" ${canEdit() ? '' : 'disabled'}>${state.equipment.map((e) => `<option value="${esc(e.id)}" ${e.id === v.equipmentId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></div></div>
     <div class="two">${fld('t-date', 'Date', v.date, { type: 'date' })}${fld('t-hours', 'Hours', v.hours, { type: 'number', step: '0.5' })}</div>
     <div class="two">${fld('t-type', 'Type', v.type, { options: TRAINING_TYPES })}${fld('t-trainer', 'Trainer', v.trainer, { ph: 'e.g. supplier application specialist' })}</div>
     <label class="check"><input type="checkbox" id="t-comp" ${v.competent ? 'checked' : ''} ${canEdit() ? '' : 'disabled'}> Competency signed off (can use the machine without supervision)</label>
     ${fld('t-notes', 'Notes', v.notes, { textarea: true })}
-    ${canEdit() ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="t-save">${t ? 'Save' : 'Add training record'}</button>${t ? '<button class="btn danger" id="t-del">Delete</button>' : ''}</div>` : ''}
+    ${canEdit() ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="t-save">${t ? 'Save' : 'Save training'}</button>${t ? '<button class="btn danger" id="t-del">Delete</button>' : ''}</div>` : ''}
     ${t ? `<div class="meta-line" style="margin-top:10px">Recorded by ${esc(t.recordedBy || '')}</div>` : ''}`);
+  const picked = () => {
+    const list = [...document.querySelectorAll('#t-picker input:checked')].map((c) => c.value);
+    ($('#t-other')?.value || '').split(',').map((x) => x.trim()).filter(Boolean).forEach((x) => list.push(x));
+    return [...new Set(list)];
+  };
+  const updateCount = () => { const c = $('#t-count'); if (c) { const n = picked().length; c.textContent = n ? `${n} selected: ${picked().join(', ')}` : ''; } };
+  $('#t-picker')?.addEventListener('change', updateCount);
+  $('#t-other')?.addEventListener('input', updateCount);
+  $('#t-search')?.addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll('#t-picker .pk-item').forEach((el) => { el.style.display = !q || el.dataset.name.includes(q) ? '' : 'none'; });
+    document.querySelectorAll('#t-picker .pk-group').forEach((g) => { g.style.display = [...g.querySelectorAll('.pk-item')].some((el) => el.style.display !== 'none') ? '' : 'none'; });
+  });
   $('#t-save')?.addEventListener('click', async () => {
+    if (!t) {
+      const people = picked();
+      if (!people.length) { toast('Tick at least one attendee'); return; }
+      const common = { role: val('t-role'), equipmentId: $('#t-eq').value, date: val('t-date'), hours: Number($('#t-hours').value) || null,
+        type: val('t-type'), trainer: val('t-trainer'), competent: $('#t-comp').checked, notes: $('#t-notes').value.trim(), updatedAt: serverTimestamp() };
+      try {
+        const b = writeBatch(db);
+        people.forEach((p0) => b.set(doc(collection(db, 'rt_training')), { ...common, staff: p0, fromRota: rotaNames().some((x) => x.name === p0), uid: state.user.uid, recordedBy: displayName(), createdAt: serverTimestamp() }));
+        await b.commit();
+        const eqArea = state.equipment.find((e) => e.id === common.equipmentId)?.area || null;
+        await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: eqArea, text: `recorded training on ${eqName(common.equipmentId)} for ${people.length} staff: ${people.join(', ')}`, at: serverTimestamp() });
+        toast(`Saved training for ${people.length} staff`); closeSheet();
+      } catch (e) { toast(friendlyError(e)); }
+      return;
+    }
     const data = { staff: val('t-staff'), role: val('t-role'), equipmentId: $('#t-eq').value, date: val('t-date'), hours: Number($('#t-hours').value) || null,
       type: val('t-type'), trainer: val('t-trainer'), competent: $('#t-comp').checked, notes: $('#t-notes').value.trim(), updatedAt: serverTimestamp() };
     if (!data.staff) { toast('Enter the staff member'); return; }
@@ -1537,3 +1613,222 @@ async function exportPdf() {
   pdf.save(`radiology-readiness-report-${new Date().toISOString().slice(0, 10)}.pdf`);
   logActivity({ id: null, item: null }, 'exported a PDF report');
 }
+
+/* ---------- Helpers for history ---------- */
+function tsMs(ts) {
+  if (!ts) return Date.now();
+  if (ts.toMillis) return ts.toMillis();
+  if (ts.toDate) return ts.toDate().getTime();
+  const d = new Date(ts); return isNaN(d) ? 0 : d.getTime();
+}
+function timelineHtml(entries) {
+  if (!entries.length) return '<div class="meta-line">No history yet.</div>';
+  return entries.map((e) => `<div class="tl-row"><span class="tl-dot"></span><div><div class="tl-text"><b>${esc(e.name || '')}</b> ${esc(e.text || '')}</div>
+    <div class="meta-line">${esc(fmtTime(e.at))}${e.itemId && e.showItem ? ` · <a href="#" data-item-link="${esc(e.itemId)}">${esc(e.itemId)}</a> ${esc(e.itemTitle || '')}` : ''}</div></div></div>`).join('');
+}
+async function loadItemHistory(it) {
+  const box = $('#hist-list');
+  try {
+    const snap = await getDocs(query(collection(db, 'rt_activity'), where('itemId', '==', it.id)));
+    const rows = snap.docs.map((d) => d.data()).sort((a, b) => tsMs(b.at) - tsMs(a.at));
+    if (it.date_checked && !rows.some((r) => /status/.test(r.text || ''))) rows.push({ name: it.checked_by, text: `marked ${it.status} on ${it.date_checked} (from the original checklist)`, at: null });
+    if (box) box.innerHTML = timelineHtml(rows);
+  } catch (e) { if (box) box.innerHTML = `<div class="meta-line">Could not load history. ${esc(friendlyError(e))}</div>`; }
+}
+
+/* ---------- Add / edit / delete checklist items ---------- */
+function nextItemId(area) {
+  const its = state.allItems.filter((i) => i.area === area);
+  const pre = its.length ? its[0].id.split('-')[0] : 'NEW';
+  const max = state.allItems.filter((i) => i.id.startsWith(pre + '-')).reduce((m, i) => Math.max(m, Number(i.id.split('-')[1]) || 0), 0);
+  return `${pre}-${String(max + 1).padStart(3, '0')}`;
+}
+function openItemEditor(id, presetArea) {
+  if (!isAdmin()) return;
+  const it = id ? state.allItems.find((i) => i.id === id) : null;
+  const v = it || { area: presetArea || areas()[0]?.[0] || 'Department-wide', category: '', level: 'Must', item: '', expected: '', risk: '', impact: 3, dept: '' };
+  const areaNames = [...new Set(state.allItems.map((i) => i.area))];
+  const cats = [...new Set(state.allItems.map((i) => i.category))].sort();
+  sheetShell(it ? `Edit ${esc(it.id)}` : 'Add a checklist item', it ? esc(it.area) : 'Checklist', `
+    <div class="two"><div class="field"><label for="ie-area">Area</label><input class="input" id="ie-area" list="ie-areas" value="${esc(v.area)}"><datalist id="ie-areas">${areaNames.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
+      <div class="field"><label for="ie-cat">Category</label><input class="input" id="ie-cat" list="ie-cats" value="${esc(v.category)}"><datalist id="ie-cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div></div>
+    <div class="two">${fld('ie-level', 'Level', v.level, { options: ['Must', 'Should'] })}
+      <div class="field"><label for="ie-imp">Impact if not met</label><select class="input" id="ie-imp">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${Number(v.impact || 3) === n ? 'selected' : ''}>${n} · ${IMPACT[n]}</option>`).join('')}</select></div></div>
+    ${fld('ie-item', 'Item', v.item, { textarea: true, ph: 'What has to be in place' })}
+    ${fld('ie-exp', 'What ready looks like', v.expected, { textarea: true })}
+    ${fld('ie-risk', 'Possible risk if not met', v.risk, { textarea: true })}
+    <div class="field"><label for="ie-dept">Suggested department to follow up</label><input class="input" id="ie-dept" list="dept-list" value="${esc(v.dept || '')}">${deptDatalist()}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="ie-save">${it ? 'Save changes' : 'Add item'}</button>${it ? '<button class="btn" id="ie-back">Cancel</button>' : ''}</div>`);
+  $('#ie-back')?.addEventListener('click', () => { closeSheet(); openItem(it.id); });
+  $('#ie-save').addEventListener('click', async () => {
+    const data = { area: val('ie-area'), category: val('ie-cat') || 'General', level: val('ie-level'), impact: Number($('#ie-imp').value),
+      item: val('ie-item'), expected: val('ie-exp') || '', risk: val('ie-risk') || '', dept: val('ie-dept') };
+    if (!data.area || !data.item) { toast('Enter the area and the item'); return; }
+    try {
+      if (it) {
+        const labels = { area: 'area', category: 'category', level: 'level', impact: 'impact', item: 'item text', expected: '"what ready looks like"', risk: 'risk', dept: 'department' };
+        const changed = Object.keys(data).filter((k) => String(data[k] ?? '') !== String(it[k] ?? ''));
+        if (!changed.length) { toast('No changes'); return; }
+        await updateDoc(doc(db, 'rt_items', it.id), { ...data, updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+        const detail = changed.map((k) => (['item', 'expected', 'risk'].includes(k) ? labels[k] : `${labels[k]} from "${it[k] ?? ''}" to "${data[k] ?? ''}"`)).join('; ');
+        await logActivity({ ...it, ...data }, `edited ${detail}`);
+        toast('Item saved'); closeSheet(); openItem(it.id);
+      } else {
+        const newId = nextItemId(data.area);
+        const order = Math.max(0, ...state.allItems.filter((i) => i.area === data.area).map((i) => i.order ?? 0)) + 0.5;
+        await setDoc(doc(db, 'rt_items', newId), { ...data, status: 'Not checked', checked_by: null, date_checked: null, fix_owner: null, fix_due: null,
+          order, createdBy: displayName(), updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+        await logActivity({ id: newId, ...data }, 'added this item');
+        toast(`Added ${newId}`); closeSheet();
+      }
+    } catch (e) { toast(friendlyError(e)); }
+  });
+}
+async function deleteItem(it) {
+  if (!confirm(`Delete ${it.id}?\n\n"${it.item}"\n\nIt is removed from the checklist and the readiness figures, but kept in the history. You can restore it from Checklist → Deleted items.`)) return;
+  try {
+    await updateDoc(doc(db, 'rt_items', it.id), { deleted: true, deletedAt: serverTimestamp(), deletedBy: displayName(), updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+    await logActivity(it, 'deleted this item');
+    closeSheet(); toast(`${it.id} deleted`);
+  } catch (e) { toast(friendlyError(e)); }
+}
+async function restoreItem(id) {
+  const it = state.allItems.find((i) => i.id === id);
+  try {
+    await updateDoc(doc(db, 'rt_items', id), { deleted: false, updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+    await logActivity(it, 'restored this item');
+    toast(`${id} restored`);
+  } catch (e) { toast(friendlyError(e)); }
+}
+
+/* ---------- Area page: notes, items, history ---------- */
+const NOTE_KINDS = ['Progress', 'Issue', 'Decision', 'Handover', 'General'];
+let areaLegacyUnsub = null; let areaLegacy = []; let areaLegacyKey = null;
+function viewArea(area) {
+  const its = state.items.filter((i) => i.area === area);
+  if (!state.itemsLoaded) return '<div class="boot" style="min-height:40vh"><div class="spinner"></div></div>';
+  if (!its.length && !state.notes.some((n) => n.area === area)) return `<div class="card empty">Area not found. <a href="#/home">Back to overview</a></div>`;
+  const a = stats(its);
+  const ap = pct(a.mustDone, a.must);
+  const notes = state.notes.filter((n) => n.area === area);
+  const key = areaKey(area);
+  if (areaLegacyKey !== key) {
+    if (areaLegacyUnsub) areaLegacyUnsub();
+    areaLegacyKey = key; areaLegacy = [];
+    areaLegacyUnsub = onSnapshot(collection(db, 'rt_areas', key, 'comments'), (snap) => {
+      areaLegacy = snap.docs.map((d) => ({ id: d.id, legacy: true, kind: 'General', date: null, ...d.data() }));
+      if (currentRoute().page === 'area' && areaLegacy.length) route(true);
+    }, () => {});
+  }
+  const allNotes = [...notes, ...areaLegacy].sort((x, y) => (y.date || '').localeCompare(x.date || '') || tsMs(y.createdAt) - tsMs(x.createdAt));
+  const tab = state.areaTab;
+  const eq = state.equipment.filter((m) => m.area === area);
+  return `
+  <a class="back-link" href="#/home">← Overview</a>
+  <section class="area-hero">
+    ${areaBadge(area)}
+    <div class="grow"><h1>${esc(area)}</h1><p>${a.mustDone}/${a.must} must-haves ready · ${a.problem} problem${a.problem === 1 ? '' : 's'} · ${a.notChecked} to check</p>${bar(a)}</div>
+    <div class="ring small ${ap === 100 ? 'done' : ''}" style="--p:${ap}"><span>${ap}%</span></div>
+  </section>
+  ${eq.length ? `<div class="chips" style="margin:10px 0">${eq.map((m) => `<button class="chip" data-eq="${esc(m.id)}">🖥️ ${esc(m.name)}${m.model ? ' · ' + esc(m.model) : ''}</button>`).join('')}</div>` : ''}
+  <div class="tabs">
+    <button class="tab ${tab === 'notes' ? 'on' : ''}" data-atab="notes">Notes (${allNotes.length})</button>
+    <button class="tab ${tab === 'items' ? 'on' : ''}" data-atab="items">Items (${its.length})</button>
+    <button class="tab ${tab === 'history' ? 'on' : ''}" data-atab="history">History</button>
+  </div>
+  ${tab === 'notes' ? `
+    ${canEdit() ? `<button class="btn primary block" id="add-note" style="margin-bottom:12px">+ Add a note for ${esc(area)}</button>` : ''}
+    ${allNotes.length ? `<div class="timeline notes">${allNotes.map((n) => `<div class="note-card kind-${esc(n.kind || 'General')}" ${n.legacy ? '' : `data-note="${esc(n.id)}"`}>
+      <div class="note-head"><span class="tag kind">${esc(n.kind || 'General')}</span><span class="meta-line">${n.date ? esc(fmtDate(n.date)) : esc(fmtTime(n.createdAt))} · ${esc(n.author || '')}${n.editedAt ? ' · edited' : ''}</span></div>
+      <div class="note-text">${esc(n.text)}</div></div>`).join('')}</div>`
+      : '<div class="card empty"><div class="big">📝</div>No notes for this area yet. Use notes to record progress, issues and decisions over time.</div>'}`
+  : tab === 'items' ? `
+    <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap"><a class="btn small" href="#/checklist" id="area-filter-link">Open in checklist with filters</a>${isAdmin() ? '<button class="btn small primary" id="area-add-item">+ Add item</button>' : ''}</div>
+    ${its.map(itemRow).join('')}`
+  : `<div class="card"><div id="area-hist" class="timeline"><div class="meta-line">Loading history…</div></div></div>`}`;
+}
+function bindArea(main, area) {
+  main.querySelectorAll('[data-atab]').forEach((b) => b.addEventListener('click', () => { state.areaTab = b.dataset.atab; route(true); }));
+  $('#add-note', main)?.addEventListener('click', () => openNote(null, area));
+  main.querySelectorAll('[data-note]').forEach((el) => el.addEventListener('click', () => openNote(el.dataset.note, area)));
+  $('#area-add-item', main)?.addEventListener('click', () => openItemEditor(null, area));
+  $('#area-filter-link', main)?.addEventListener('click', () => { state.filters = { q: '', area, status: 'All', level: 'All', risk: 'All' }; });
+  if (state.areaTab === 'history') loadAreaHistory(area);
+}
+async function loadAreaHistory(area) {
+  const box = $('#area-hist');
+  try {
+    const ids = state.allItems.filter((i) => i.area === area).map((i) => i.id);
+    const chunks = []; for (let k = 0; k < ids.length; k += 30) chunks.push(ids.slice(k, k + 30));
+    const snaps = await Promise.all([getDocs(query(collection(db, 'rt_activity'), where('area', '==', area))),
+      ...chunks.map((c) => getDocs(query(collection(db, 'rt_activity'), where('itemId', 'in', c))))]);
+    const seen = new Set(); const rows = [];
+    snaps.forEach((sn) => sn.docs.forEach((d) => { if (!seen.has(d.id)) { seen.add(d.id); rows.push({ ...d.data(), showItem: true }); } }));
+    rows.sort((x, y) => tsMs(y.at) - tsMs(x.at));
+    if (!box || !document.body.contains(box)) return;
+    box.innerHTML = timelineHtml(rows);
+    box.querySelectorAll('[data-item-link]').forEach((l) => l.addEventListener('click', (e) => { e.preventDefault(); openItem(l.dataset.itemLink); }));
+  } catch (e) { if (box) box.innerHTML = `<div class="meta-line">Could not load history. ${esc(friendlyError(e))}</div>`; }
+}
+function openNote(id, area) {
+  const n = id ? state.notes.find((x) => x.id === id) : null;
+  const mine = n && n.uid === state.user.uid;
+  const editable = !n ? canEdit() : (isAdmin() || (canEdit() && mine));
+  const v = n || { kind: 'Progress', date: new Date().toISOString().slice(0, 10), text: '' };
+  sheetShell(n ? 'Note' : `New note · ${esc(area)}`, n ? `${esc(n.author || '')} · ${esc(area)}` : 'Progress notes are kept with their date and author', `
+    <div class="two"><div class="field"><label for="n-kind">Type</label><select class="input" id="n-kind" ${editable ? '' : 'disabled'}>${NOTE_KINDS.map((k) => `<option ${k === v.kind ? 'selected' : ''}>${k}</option>`).join('')}</select></div>
+      <div class="field"><label for="n-date">Date</label><input class="input" type="date" id="n-date" value="${esc(v.date || '')}" ${editable ? '' : 'disabled'}></div></div>
+    <div class="field"><label for="n-text">Note</label><textarea class="input" id="n-text" style="min-height:140px" ${editable ? '' : 'disabled'} placeholder="What happened, what was decided, what is still pending…">${esc(v.text)}</textarea></div>
+    ${n && n.editedAt ? `<div class="meta-line" style="margin-bottom:8px">Last edited ${esc(fmtTime(n.editedAt))}${n.editedBy ? ' by ' + esc(n.editedBy) : ''}</div>` : ''}
+    ${editable ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="n-save">${n ? 'Save' : 'Add note'}</button>${n && isAdmin() ? '<button class="btn danger" id="n-del">Delete</button>' : ''}</div>` : ''}`);
+  $('#n-save')?.addEventListener('click', async () => {
+    const text = $('#n-text').value.trim();
+    if (!text) { toast('Write the note first'); return; }
+    const data = { kind: $('#n-kind').value, date: $('#n-date').value || new Date().toISOString().slice(0, 10), text };
+    try {
+      if (n) {
+        await updateDoc(doc(db, 'rt_notes', n.id), { ...data, editedAt: serverTimestamp(), editedBy: displayName() });
+        await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area, text: `edited a ${data.kind.toLowerCase()} note: "${text.slice(0, 80)}${text.length > 80 ? '…' : ''}" (was: "${(n.text || '').slice(0, 60)}${(n.text || '').length > 60 ? '…' : ''}")`, at: serverTimestamp() });
+      } else {
+        await addDoc(collection(db, 'rt_notes'), { ...data, area, uid: state.user.uid, author: displayName(), createdAt: serverTimestamp() });
+        await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area, text: `added a ${data.kind.toLowerCase()} note on ${area}: "${text.slice(0, 80)}${text.length > 80 ? '…' : ''}"`, at: serverTimestamp() });
+      }
+      toast('Note saved'); closeSheet();
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  $('#n-del')?.addEventListener('click', async () => {
+    if (!confirm('Delete this note? A record that it was deleted stays in the area history.')) return;
+    try {
+      await deleteDoc(doc(db, 'rt_notes', n.id));
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area, text: `deleted a note: "${(n.text || '').slice(0, 80)}"`, at: serverTimestamp() });
+      closeSheet(); toast('Note deleted');
+    } catch (e) { toast(friendlyError(e)); }
+  });
+}
+
+/* ---------- Staff from the Duty rota ---------- */
+let rotaSynced = false;
+async function syncRotaStaff(silent) {
+  if (!isAdmin() || (silent && rotaSynced)) return;
+  rotaSynced = true;
+  try {
+    const snap = await getDocs(collection(db, 'staff'));
+    const seen = new Set();
+    const b = writeBatch(db);
+    let n = 0;
+    snap.docs.forEach((d) => {
+      const x = d.data();
+      if (!x.name) return;
+      seen.add(d.id);
+      const cur = state.staff.find((s0) => s0.id === d.id);
+      const next = { name: x.name, group: x.group || '', order: x.order ?? 999, active: x.show !== false, source: 'Duty rota' };
+      if (!cur || cur.name !== next.name || cur.group !== next.group || cur.active !== next.active || cur.order !== next.order) { b.set(doc(db, 'rt_staff', d.id), { ...next, syncedAt: serverTimestamp() }); n++; }
+    });
+    state.staff.filter((s0) => s0.source === 'Duty rota' && !seen.has(s0.id) && s0.active).forEach((s0) => { b.update(doc(db, 'rt_staff', s0.id), { active: false, syncedAt: serverTimestamp() }); n++; });
+    if (n) await b.commit();
+    if (!silent) toast(n ? `Updated ${n} staff from the Duty rota` : 'Staff list already up to date');
+  } catch (e) {
+    if (!silent) toast(e?.code === 'permission-denied' ? 'Your account cannot read the Duty rota staff list.' : friendlyError(e));
+  }
+}
+const rotaNames = () => state.staff.filter((x) => x.active !== false);

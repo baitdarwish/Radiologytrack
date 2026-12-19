@@ -148,6 +148,19 @@ service cloud.firestore {
       allow create, update: if rtEditor();
       allow delete: if rtAdmin();
     }
+    // Dated notes per area (progress, issues, decisions, handovers).
+    match /rt_notes/{nid} {
+      allow read: if rtViewer();
+      allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;
+      allow update: if rtAdmin()
+        || (rtEditor() && resource.data.uid == request.auth.uid && request.resource.data.uid == resource.data.uid);
+      allow delete: if rtAdmin();
+    }
+    // Staff names copied from the Duty rota (used to pick training attendees).
+    match /rt_staff/{sid} {
+      allow read: if rtViewer();
+      allow write: if rtAdmin();
+    }
     // Which version of the built-in content has been loaded.
     match /rt_meta/{mid} {
       allow read: if rtViewer();
