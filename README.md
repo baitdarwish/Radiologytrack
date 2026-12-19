@@ -4,8 +4,8 @@ A mobile-friendly web app for checking whether the new radiology department is r
 
 ## What it does
 
-- **Overview**: go / not-yet verdict based on the 398 must-have items, progress per area, open problems.
-- **Checklist**: all 544 items, searchable and filterable by area, status and Must/Should. Tap an item to set its status (Not checked, Ready, Problem, Not needed), record who fixes a problem and by when, and add comments.
+- **Overview**: go / not-yet verdict based on the 443 must-have items, progress per area, open problems.
+- **Checklist**: all 595 items (50 added from the relocation checklist sheet, IDs ending in -Rnn), searchable and filterable by domain, area, status and Must/Should. Tap an item to set its status (Not checked, Ready, Problem, Not needed), record who fixes a problem and by when, and add comments.
 - **Problems**: everything marked Problem, plus must-have items still unchecked per area.
 - **Risks**: a colour-coded 5×5 risk matrix (impact × likelihood) of every open checklist item and team finding, plus the risk register of team findings. Each checklist item has a "possible risk if not met", an impact rating and a suggested department to follow up.
 - **Equipment & training**: register of machines with specifications, and a log of staff trained on each machine (date, hours, trainer, competency sign-off).
@@ -61,4 +61,4 @@ Data in Firestore:
 2. `firebase deploy --only hosting:radiologytrack,firestore:rules`
 3. In Authentication → Settings → Authorized domains, make sure `radiologytrack.web.app` is listed (needed for Google sign-in).
 4. Sign in with the admin Google account.
-5. On the Overview page press **Load checklist** to import the 544 items from `public/data/seed.json` (including Dr Aymen's 17 Dec 2026 checks).
+5. On the Overview page press **Load checklist** to import the 595 items from `public/data/seed.json` (including Dr Aymen's 17 Dec 2026 checks).

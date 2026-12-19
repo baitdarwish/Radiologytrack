@@ -472,7 +472,7 @@ function viewHome() {
   if (!state.items.length) {
     return `<div class="page-head"><div><h1>Overview</h1></div></div>
     <div class="card empty"><div class="big">📋</div><p>The checklist is empty.</p>
-    ${isAdmin() ? `<p>Load the 544 readiness items (and Dr Aymen's 17 Dec checks) to get started.</p><button class="btn primary" id="import-btn">Load checklist</button>` : '<p>Ask an admin to load the checklist.</p>'}</div>`;
+    ${isAdmin() ? `<p>Load the 595 readiness items (and Dr Aymen's 17 Dec checks) to get started.</p><button class="btn primary" id="import-btn">Load checklist</button>` : '<p>Ask an admin to load the checklist.</p>'}</div>`;
   }
   const s = stats(state.items);
   const p = pct(s.mustDone, s.must);
@@ -684,7 +684,7 @@ function openItem(id) {
   <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(it.item)}">
     <div class="grab"></div>
     <div class="sheet-head">
-      <div><div class="meta-line">${esc(it.id)} · ${esc(it.area)} · ${esc(it.category)} <span class="tag dom" style="--dc:${domainColor(domainOf(it))}">${esc(domainOf(it))}</span> <span class="tag ${it.level === 'Must' ? 'must' : 'should'}">${esc(it.level)}</span></div>
+      <div><div class="meta-line">${esc(it.id)} · ${esc(it.area)} · ${esc(it.category)}${it.source ? ` · from the ${esc(it.source.toLowerCase())}` : ''} <span class="tag dom" style="--dc:${domainColor(domainOf(it))}">${esc(domainOf(it))}</span> <span class="tag ${it.level === 'Must' ? 'must' : 'should'}">${esc(it.level)}</span></div>
       <h2>${esc(it.item)}</h2>
       ${isAdmin() ? `<div class="sheet-actions"><button class="btn small" id="it-edit">✏️ Edit item</button><button class="btn small danger" id="it-del">Delete</button></div>` : ''}</div>
       <button class="close" aria-label="Close">✕</button>
@@ -1123,7 +1123,7 @@ function paintAreaNotes(area) {
 }
 
 /* ---------- Shared seed updates ---------- */
-const SEED_VERSION = 3; // bump when data/seed.json gains new things for existing installs
+const SEED_VERSION = 4; // bump when data/seed.json gains new things for existing installs
 let openSheetRefresh = null;
 
 function openMore() {
@@ -1151,7 +1151,7 @@ function openMore() {
 
 function updateNotice() {
   if (!isAdmin() || state.seedVersion === null || state.seedVersion >= SEED_VERSION || !state.items.length) return '';
-  return `<div class="notice">New content is ready to add: a suggested list of accessory equipment for each room (injectors, detectors, coils, probes, monitors, lead aprons and more),
+  return `<div class="notice">New content is ready to add: 50 checklist items from your relocation checklist that were not in the app yet, a suggested list of accessory equipment for each room (injectors, detectors, coils, probes, monitors, lead aprons and more),
     plus anything from earlier updates that is not loaded yet. Nothing you entered is changed.
     <div style="margin-top:8px"><button class="btn small primary" id="sync-btn">Add new content</button></div></div>`;
 }
