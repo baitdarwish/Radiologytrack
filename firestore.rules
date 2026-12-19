@@ -167,6 +167,13 @@ service cloud.firestore {
       allow read: if rtViewer();
       allow write: if rtAdmin();
     }
+    // Daily updates: progress and issues, with who follows up.
+    match /rt_updates/{uid0} {
+      allow read: if rtViewer();
+      allow create: if rtEditor() && request.resource.data.uid == request.auth.uid;
+      allow update: if rtEditor() && request.resource.data.uid == resource.data.uid;
+      allow delete: if rtAdmin() || (rtEditor() && resource.data.uid == request.auth.uid);
+    }
     // Staff names copied from the Duty rota (used to pick training attendees).
     match /rt_staff/{sid} {
       allow read: if rtViewer();

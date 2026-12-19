@@ -43,7 +43,7 @@ const areaKey = (a) => a.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-
 const state = {
   user: null, profile: null,
   items: [], itemsLoaded: false, activity: [], users: [], findings: [], riskCell: null,
-  equipment: [], training: [], policies: [], rooms: [], standards: [], seedVersion: null, eqTab: 'machines', polFilter: 'All',
+  equipment: [], training: [], policies: [], rooms: [], standards: [], updates: [], updFilter: 'all', seedVersion: null, eqTab: 'machines', polFilter: 'All',
   allItems: [], deletedItems: [], notes: [], staff: [], areaTab: 'room', showDeleted: false,
   filters: { q: '', area: 'All', status: 'All', level: 'All', risk: 'All', domain: 'All' },
   unsub: [], authMode: 'signin', menuOpen: false,
@@ -107,6 +107,7 @@ const ICONS = {
   cpu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="12" cy="10" r="3"/></svg>',
   book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>',
   more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+  news: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12a2 2 0 0 1 2 2v13a1 1 0 0 0 2 0V8h-2"/><path d="M4 4v15a1 1 0 0 0 1 1h15"/><path d="M8 8h6M8 12h6M8 16h3"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
@@ -262,6 +263,7 @@ function startData() {
   if (isAdmin()) setTimeout(() => syncRotaStaff(true), 3000);
   sub('rt_equipment', 'equipment', (a, b) => (a.order ?? 99) - (b.order ?? 99) || (a.name || '').localeCompare(b.name || ''), ['equipment', 'home']);
   sub('rt_rooms', 'rooms', (a, b) => (a.area || '').localeCompare(b.area || ''), ['area', 'equipment', 'home', 'checklist']);
+  sub('rt_updates', 'updates', (a, b) => (b.date || '').localeCompare(a.date || '') || tsMs(b.createdAt) - tsMs(a.createdAt), ['updates', 'home']);
   sub('rt_standards', 'standards', (a, b) => (a.order ?? 9999) - (b.order ?? 9999) || (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }), ['standards', 'home']);
   sub('rt_training', 'training', (a, b) => (b.date || '').localeCompare(a.date || ''), ['equipment', 'home']);
   sub('rt_policies', 'policies', (a, b) => (a.order ?? 999) - (b.order ?? 999) || (a.title || '').localeCompare(b.title || ''), ['policies', 'home']);
@@ -294,6 +296,7 @@ window.addEventListener('hashchange', () => route());
 function navLinks() {
   const items = [
     ['home', 'Overview', ICONS.home],
+    ['updates', 'Updates', ICONS.news],
     ['checklist', 'Checklist', ICONS.list],
     ['risks', 'Risks', ICONS.shield],
     ['equipment', 'Equipment', ICONS.cpu],
@@ -391,6 +394,7 @@ function route(dataChanged = false) {
   else if (page === 'area') { main.innerHTML = viewArea(arg); bindArea(main, arg); }
   else if (page === 'policies') main.innerHTML = viewPolicies();
   else if (page === 'standards') main.innerHTML = viewStandards();
+  else if (page === 'updates') main.innerHTML = viewUpdates();
   else { location.hash = '#/home'; return; }
   bindCommon(main);
   if (keepScroll) window.scrollTo(0, y); else if (!dataChanged) window.scrollTo(0, 0);
@@ -426,6 +430,13 @@ function bindCommon(root) {
   $('#new-eq', root)?.addEventListener('click', () => openEquipment(null));
   root.querySelectorAll('[data-acc]').forEach((el) => el.addEventListener('click', () => openEquipment(el.dataset.acc)));
   $('#add-area', root)?.addEventListener('click', openAreaCreator);
+  root.querySelectorAll('[data-href]').forEach((el) => { el.addEventListener('click', () => { location.hash = el.dataset.href; }); el.addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = el.dataset.href; }); });
+  root.querySelectorAll('#add-upd, #add-upd-home').forEach((el) => el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openUpdate(null); }));
+  root.querySelectorAll('[data-upd]').forEach((el) => el.addEventListener('click', () => openUpdate(el.dataset.upd)));
+  root.querySelectorAll('[data-updf]').forEach((el) => el.addEventListener('click', () => { state.updFilter = el.dataset.updf; route(true); }));
+  $('#upd-person', root)?.addEventListener('change', (e) => { state.updFilter = e.target.value ? 'person:' + e.target.value : 'all'; route(true); });
+  $('#copy-summary', root)?.addEventListener('click', shareSummary);
+  root.querySelectorAll('[data-upd-done]').forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); setUpdateStatus(el.dataset.updDone, 'Done'); }));
   $('#new-std', root)?.addEventListener('click', openStandardsImport);
   root.querySelectorAll('[data-std]').forEach((el) => el.addEventListener('click', () => openStandard(el.dataset.std)));
   $('#new-acc', root)?.addEventListener('click', () => openEquipment(null, { kind: 'Accessory' }));
@@ -481,7 +492,7 @@ function viewHome() {
   if (!state.items.length) {
     return `<div class="page-head"><div><h1>Overview</h1></div></div>
     <div class="card empty"><div class="big">📋</div><p>The checklist is empty.</p>
-    ${isAdmin() ? `<p>Load the 595 readiness items (and Dr Aymen's 17 Dec checks) to get started.</p><button class="btn primary" id="import-btn">Load checklist</button>` : '<p>Ask an admin to load the checklist.</p>'}</div>`;
+    ${isAdmin() ? `<p>Load the 606 readiness items (and Dr Aymen's 17 Dec checks) to get started.</p><button class="btn primary" id="import-btn">Load checklist</button>` : '<p>Ask an admin to load the checklist.</p>'}</div>`;
   }
   const s = stats(state.items);
   const p = pct(s.mustDone, s.must);
@@ -505,6 +516,7 @@ function viewHome() {
     </div>
     <div class="hero-actions"><button class="btn glass" id="pdf-btn">${ICONS.download} PDF report</button><button class="btn glass" id="csv-btn">CSV</button></div>
   </section>
+  ${updatesTile()}
   ${updateNotice()}
   <div class="section-title">Areas${isAdmin() ? '<button class="btn small" id="add-area" style="margin-left:auto">+ Room or area</button>' : ''}</div>
   <div class="grid areas">
@@ -1138,7 +1150,7 @@ function paintAreaNotes(area) {
 }
 
 /* ---------- Shared seed updates ---------- */
-const SEED_VERSION = 4; // bump when data/seed.json gains new things for existing installs
+const SEED_VERSION = 5; // bump when data/seed.json gains new things for existing installs
 let openSheetRefresh = null;
 
 function openMore() {
@@ -1166,7 +1178,7 @@ function openMore() {
 
 function updateNotice() {
   if (!isAdmin() || state.seedVersion === null || state.seedVersion >= SEED_VERSION || !state.items.length) return '';
-  return `<div class="notice">New content is ready to add: 50 checklist items from your relocation checklist that were not in the app yet, a suggested list of accessory equipment for each room (injectors, detectors, coils, probes, monitors, lead aprons and more),
+  return `<div class="notice">New content is ready to add: the 37 OHAS radiology measures (SMCS.28 to SMCS.32) with checklist items linked to them, 11 new items for OHAS measures that had no item yet, 50 checklist items from your relocation checklist, a suggested list of accessory equipment for each room (injectors, detectors, coils, probes, monitors, lead aprons and more),
     plus anything from earlier updates that is not loaded yet. Nothing you entered is changed.
     <div style="margin-top:8px"><button class="btn small primary" id="sync-btn">Add new content</button></div></div>`;
 }
@@ -1188,8 +1200,15 @@ async function seedExtras(seed, onlyMissing = false) {
       link: null, notes: '', suggested: true, createdAt: serverTimestamp(), uid: state.user.uid });
     pol++;
   });
+  const haveStd = new Set(state.standards.map((x) => x.code));
+  let std = 0;
+  (seed.standards || []).forEach((x) => {
+    if (haveStd.has(x.code)) return;
+    b.set(doc(db, 'rt_standards', x.code.replace(/[\/\s]/g, '_')), { ...x, source: 'OHAS (Questions related to the OHAS standards, revised 5)', updatedAt: serverTimestamp() });
+    std++;
+  });
   await b.commit();
-  return { eq, pol };
+  return { eq, pol, std };
 }
 
 async function syncSeed() {
@@ -1207,8 +1226,12 @@ async function syncSeed() {
       if (!cur.risk && s.risk) patch.risk = s.risk;
       if (!cur.impact && s.impact) patch.impact = s.impact;
       if (!cur.dept && s.dept) patch.dept = s.dept;
+      if (!(cur.standards || []).length && (s.standards || []).length) patch.standards = s.standards;
       if (Object.keys(patch).length) ops.push(['update', doc(db, 'rt_items', s.id), patch]);
     });
+    const seedById = new Map(seed.items.map((x) => [x.id, x]));
+    state.items.filter((i) => i.copiedFrom && !(i.standards || []).length && (seedById.get(i.copiedFrom)?.standards || []).length)
+      .forEach((i) => ops.push(['update', doc(db, 'rt_items', i.id), { standards: seedById.get(i.copiedFrom).standards }]));
     const fById = new Map(state.findings.map((f) => [f.fid || f.id, f]));
     for (const f of seed.findings || []) {
       const cur = fById.get(f.fid);
@@ -1220,9 +1243,9 @@ async function syncSeed() {
       ops.slice(k, k + 400).forEach(([kind, ref, data]) => (kind === 'set' ? b.set(ref, data) : b.update(ref, data)));
       await b.commit();
     }
-    const { eq, pol } = await seedExtras(seed, true);
+    const { eq, pol, std } = await seedExtras(seed, true);
     await setDoc(doc(db, 'rt_meta', 'seed'), { version: SEED_VERSION, at: serverTimestamp() });
-    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `added new content: ${newItems} checklist item(s), ${eq} machines and accessories, ${pol} policies`, at: serverTimestamp() });
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `added new content: ${newItems} checklist item(s), ${eq} machines and accessories, ${pol} policies, ${std} OHAS measures`, at: serverTimestamp() });
     toast('New content added');
   } catch (e) {
     toast(friendlyError(e));
@@ -1615,6 +1638,13 @@ async function exportPdf() {
     table(['ID', 'Item', 'Area', 'Possible risk if not met', 'Follow up'], crit.map((i) => [i.id, i.item, i.area, i.risk || '', i.dept || '']), { columnStyles: { 0: { cellWidth: 16 }, 1: { cellWidth: 52 } } });
   }
 
+  const openUpd = state.updates.filter((u) => u.status !== 'Done');
+  if (state.updates.length) {
+    heading(`Open issues and follow-up from daily updates (${openUpd.length} open)`);
+    if (openUpd.length) table(['Date', 'Issue / action', 'Area', 'Follow-up by', 'Due', 'Status'], openUpd.map((u) => [fmtDate(u.date), u.text, u.area || '', [u.followUp, u.followDept].filter(Boolean).join(' · '), u.due ? fmtDate(u.due) : '', u.status]),
+      { columnStyles: { 0: { cellWidth: 20 }, 1: { cellWidth: 70 } } });
+    else para('No open issues.');
+  }
   if (state.standards.length) {
     heading(`OHAS standards coverage (${state.standards.length})`);
     table(['Code', 'Standard', 'Items linked', 'Ready', 'Problems', 'Readiness'], state.standards.map((x) => { const l = stdItems(x.code); const st = stats(l);
@@ -1901,8 +1931,8 @@ const rotaNames = () => state.staff.filter((x) => x.active !== false);
 
 /* ---------- Domains ---------- */
 const DOMAINS = ['Equipment function and QA', 'Radiation and MRI safety', 'IT, PACS and communication', 'Emergency and resuscitation',
-  'Infection prevention and control', 'Patient safety and care', 'Medicines and supplies', 'Facilities and environment', 'Staffing and training', 'Move and service continuity'];
-const DOMAIN_COLORS = ['#0ea5e9', '#f59e0b', '#6366f1', '#ef4444', '#10b981', '#ec4899', '#8b5cf6', '#64748b', '#14b8a6', '#f97316'];
+  'Infection prevention and control', 'Patient safety and care', 'Medicines and supplies', 'Facilities and environment', 'Staffing and training', 'Move and service continuity', 'Quality and accreditation'];
+const DOMAIN_COLORS = ['#0ea5e9', '#f59e0b', '#6366f1', '#ef4444', '#10b981', '#ec4899', '#8b5cf6', '#64748b', '#14b8a6', '#f97316', '#0891b2'];
 const domainColor = (d) => DOMAIN_COLORS[Math.max(0, DOMAINS.indexOf(d))];
 const CAT_DOMAIN = {
   'Function': 0, 'Safety and support': 0, 'Small equipment': 0,
@@ -1915,7 +1945,7 @@ const CAT_DOMAIN = {
   'Medicines': 6, 'Small items': 6,
   'Room': 7, 'Rooms and building': 7, 'Water and toilets': 7,
   'Staff and training': 8,
-  'The move itself': 9, 'Service on move day': 9,
+  'The move itself': 9, 'Service on move day': 9, 'Accreditation (OHAS)': 10,
 };
 function suggestDomain(i) {
   const t = `${i.item || ''} ${i.expected || ''}`.toLowerCase();
@@ -2293,3 +2323,138 @@ document.addEventListener('click', (e) => {
   closeSheet(); location.hash = '#/standards';
   setTimeout(() => openStandard(code), 250);
 });
+
+
+/* ---------- Daily updates ---------- */
+const UPD_KINDS = ['Progress', 'Issue', 'Decision', 'Plan'];
+const UPD_STATUSES = ['Open', 'In progress', 'Done'];
+const todayIso = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const updOverdue = (u) => u.status !== 'Done' && u.due && u.due < todayIso();
+function updatesTile() {
+  const t = todayIso();
+  const today = state.updates.filter((u) => u.date === t).length;
+  const open = state.updates.filter((u) => u.status !== 'Done').length;
+  const late = state.updates.filter(updOverdue).length;
+  return `<div class="big-action" data-href="#/updates" role="link" tabindex="0">
+    <span class="ba-icon">📝</span>
+    <span class="grow"><span class="ba-title">Daily updates</span>
+      <span class="ba-sub">${today} today · ${open} open issue${open === 1 ? '' : 's'}${late ? ` · <b>${late} overdue</b>` : ''}</span></span>
+    ${canEdit() ? '<button class="btn primary ba-btn" id="add-upd-home">+ Add update</button>' : '<span class="ba-go">›</span>'}
+  </div>`;
+}
+function updCard(u) {
+  const st = u.status || 'Open';
+  return `<div class="upd-card kind-${esc(u.kind || 'Progress')}" data-upd="${esc(u.id)}" role="button" tabindex="0">
+    <div class="note-head"><span class="tag kind">${esc(u.kind || 'Progress')}</span>${u.area ? `<span class="tag">${esc(u.area)}</span>` : ''}
+      <span class="tag status ${st === 'Done' ? 'st-Ready' : updOverdue(u) ? 'st-Problem' : 'st-Not-checked'}">${esc(updOverdue(u) ? 'Overdue' : st)}</span></div>
+    <div class="note-text">${esc(u.text)}</div>
+    <div class="upd-foot"><span>${u.followUp || u.followDept ? `👤 Follow up: <b>${esc([u.followUp, u.followDept].filter(Boolean).join(' · '))}</b>` : '<span class="meta-line">No follow-up named</span>'}${u.due ? ` · due ${esc(fmtDate(u.due))}` : ''}</span>
+      ${canEdit() && st !== 'Done' ? `<button class="btn small" data-upd-done="${esc(u.id)}">✓ Done</button>` : ''}</div>
+    <div class="meta-line">${esc(u.author || '')}${u.editedAt ? ' · edited' : ''}${u.doneAt && st === 'Done' ? ` · closed ${esc(fmtTime(u.doneAt))}${u.doneBy ? ' by ' + esc(u.doneBy) : ''}` : ''}</div>
+  </div>`;
+}
+function viewUpdates() {
+  const t = todayIso();
+  const f = state.updFilter;
+  const all = state.updates;
+  const people = [...new Set(all.map((u) => u.followUp).filter(Boolean))].sort();
+  const open = all.filter((u) => u.status !== 'Done');
+  const late = all.filter(updOverdue);
+  const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  const doneWeek = all.filter((u) => u.status === 'Done' && (u.doneDate || u.date) >= weekAgo).length;
+  const list = f === 'open' ? open : f === 'today' ? all.filter((u) => u.date === t) : f === 'late' ? late : f.startsWith('person:') ? all.filter((u) => u.followUp === f.slice(7)) : all;
+  const byDate = new Map();
+  list.forEach((u) => { const k = u.date || ''; if (!byDate.has(k)) byDate.set(k, []); byDate.get(k).push(u); });
+  const dayLabel = (d) => (d === t ? 'Today' : d === new Date(Date.now() - 864e5 + 0).toISOString().slice(0, 10) ? 'Yesterday' : fmtDate(d));
+  return `<div class="page-head"><div><h1>Daily updates</h1><p>Issues and progress in getting the department ready, and who is following up</p></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn small" id="copy-summary">Share today's summary</button>${canEdit() ? '<button class="btn small primary" id="add-upd">+ Update</button>' : ''}</div></div>
+  <div class="grid kpis" style="margin-bottom:14px">
+    <button class="card kpi" data-updf="today"><div class="label">Today</div><div class="value">${all.filter((u) => u.date === t).length}</div></button>
+    <button class="card kpi problem" data-updf="open"><div class="label">Open issues</div><div class="value">${open.length}</div></button>
+    <button class="card kpi problem" data-updf="late"><div class="label">Overdue</div><div class="value">${late.length}</div></button>
+    <button class="card kpi ready" data-updf="all"><div class="label">Done in 7 days</div><div class="value">${doneWeek}</div></button>
+  </div>
+  <div class="chips" style="margin-bottom:10px">${[['all', 'All'], ['today', 'Today'], ['open', 'Open'], ['late', 'Overdue']].map(([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" data-updf="${k}">${l}</button>`).join('')}
+    ${people.length ? `<select class="input" id="upd-person" style="width:auto;padding:6px 10px;border-radius:99px"><option value="">Follow-up by anyone</option>${people.map((n) => `<option ${f === 'person:' + n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}</div>
+  ${list.length ? [...byDate.entries()].map(([d, us]) => `<div class="group-title"><span>${esc(dayLabel(d))}</span><span>${us.length}</span></div>${us.map(updCard).join('')}`).join('')
+    : `<div class="card empty"><div class="big">📝</div>${all.length ? 'Nothing matches this filter.' : 'No updates yet. Add the first one: what moved forward today, what is blocking, and who is following up.'}</div>`}`;
+}
+function openUpdate(id) {
+  const u = id ? state.updates.find((x) => x.id === id) : null;
+  const editable = canEdit();
+  const v = u || { kind: 'Issue', date: todayIso(), status: 'Open', area: '', text: '', followUp: '', followDept: '', due: '' };
+  const names = [...new Set([...state.staff.filter((x) => x.active !== false).map((x) => x.name), ...state.users.map((x) => x.name).filter(Boolean), ...state.updates.map((x) => x.followUp).filter(Boolean)])].sort();
+  const root = sheetShell(u ? 'Daily update' : 'Add a daily update', u ? `${esc(fmtDate(u.date))} · ${esc(u.author || '')}` : 'Progress, issues and who follows up', `
+    <div class="two"><div class="field"><label for="u-kind">Type</label><select class="input" id="u-kind" ${editable ? '' : 'disabled'}>${UPD_KINDS.map((k) => `<option ${k === v.kind ? 'selected' : ''}>${k}</option>`).join('')}</select></div>
+      ${fld('u-date', 'Date', v.date, { type: 'date' })}</div>
+    <div class="field"><label for="u-text">What happened / what is the issue</label><textarea class="input" id="u-text" style="min-height:110px" ${editable ? '' : 'disabled'} placeholder="e.g. CT 2 injector not delivered yet; supplier promised 22 Dec">${esc(v.text)}</textarea></div>
+    <div class="field"><label for="u-area">Room or area</label><select class="input" id="u-area" ${editable ? '' : 'disabled'}><option value="">Whole department</option>${allAreaNames().map((a) => `<option ${a === v.area ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></div>
+    <div class="two">${fld('u-follow', 'Who follows up', v.followUp, { list: 'u-names', ph: 'Name' })}
+      <div class="field"><label for="u-dept">Department</label><input class="input" id="u-dept" list="dept-list" value="${esc(v.followDept || '')}" ${editable ? '' : 'disabled'}>${deptDatalist()}</div></div>
+    <datalist id="u-names">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    <div class="two">${fld('u-due', 'Follow up by', v.due, { type: 'date' })}${fld('u-status', 'Status', v.status || 'Open', { options: UPD_STATUSES })}</div>
+    ${editable ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="u-save">${u ? 'Save' : 'Add update'}</button>${u && (isAdmin() || u.uid === state.user.uid) ? '<button class="btn danger" id="u-del">Delete</button>' : ''}</div>` : ''}
+    ${u ? '<details class="history-box" id="u-hist-box"><summary>🕘 History</summary><div id="u-hist" class="timeline"><div class="meta-line">Loading…</div></div></details>' : ''}`);
+  $('#u-kind')?.addEventListener('change', () => { if (!u) $('#u-status').value = $('#u-kind').value === 'Progress' ? 'Done' : 'Open'; });
+  $('#u-hist-box')?.addEventListener('toggle', async () => {
+    try {
+      const snap = await getDocs(query(collection(db, 'rt_activity'), where('updateId', '==', u.id)));
+      $('#u-hist').innerHTML = timelineHtml(snap.docs.map((d) => d.data()).sort((a, b) => tsMs(b.at) - tsMs(a.at)));
+    } catch (e) { $('#u-hist').innerHTML = `<div class="meta-line">${esc(friendlyError(e))}</div>`; }
+  }, { once: true });
+  $('#u-save')?.addEventListener('click', async () => {
+    const data = { kind: $('#u-kind').value, date: $('#u-date').value || todayIso(), text: $('#u-text').value.trim(), area: $('#u-area').value || null,
+      followUp: val('u-follow'), followDept: val('u-dept'), due: val('u-due'), status: $('#u-status').value };
+    if (!data.text) { toast('Write the update first'); return; }
+    try {
+      if (u) {
+        const changed = ['kind', 'date', 'text', 'area', 'followUp', 'followDept', 'due', 'status'].filter((k) => String(data[k] ?? '') !== String(u[k] ?? ''));
+        if (!changed.length) { closeSheet(); return; }
+        const extra = data.status === 'Done' && u.status !== 'Done' ? { doneAt: serverTimestamp(), doneBy: displayName(), doneDate: todayIso() } : {};
+        await updateDoc(doc(db, 'rt_updates', u.id), { ...data, ...extra, editedAt: serverTimestamp(), editedBy: displayName() });
+        const desc = changed.map((k) => (k === 'status' ? `status ${u.status} → ${data.status}` : k === 'followUp' ? `follow-up ${u.followUp || 'none'} → ${data.followUp || 'none'}` : k === 'due' ? `due date → ${data.due ? fmtDate(data.due) : 'none'}` : k)).join(', ');
+        await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: data.area, updateId: u.id, text: `updated a daily update (${desc}): "${data.text.slice(0, 70)}"`, at: serverTimestamp() });
+      } else {
+        const ref = await addDoc(collection(db, 'rt_updates'), { ...data, uid: state.user.uid, author: displayName(), createdAt: serverTimestamp(),
+          ...(data.status === 'Done' ? { doneAt: serverTimestamp(), doneBy: displayName(), doneDate: todayIso() } : {}) });
+        await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: data.area, updateId: ref.id, text: `added a daily ${data.kind.toLowerCase()}: "${data.text.slice(0, 80)}"${data.followUp ? ` (follow-up: ${data.followUp})` : ''}`, at: serverTimestamp() });
+      }
+      toast('Update saved'); closeSheet();
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  $('#u-del')?.addEventListener('click', async () => {
+    if (!confirm('Delete this update? A record that it was deleted stays in the activity log.')) return;
+    try {
+      await deleteDoc(doc(db, 'rt_updates', u.id));
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: u.area || null, updateId: u.id, text: `deleted a daily update: "${(u.text || '').slice(0, 80)}"`, at: serverTimestamp() });
+      closeSheet(); toast('Update deleted');
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  return root;
+}
+async function setUpdateStatus(id, status) {
+  const u = state.updates.find((x) => x.id === id);
+  if (!u || !canEdit()) return;
+  try {
+    await updateDoc(doc(db, 'rt_updates', id), { status, ...(status === 'Done' ? { doneAt: serverTimestamp(), doneBy: displayName(), doneDate: todayIso() } : {}) });
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: u.area || null, updateId: id, text: `marked done: "${(u.text || '').slice(0, 80)}"`, at: serverTimestamp() });
+    toast('Marked done');
+  } catch (e) { toast(friendlyError(e)); }
+}
+async function shareSummary() {
+  const t = todayIso();
+  const s0 = stats(state.items);
+  const today = state.updates.filter((u) => u.date === t);
+  const open = state.updates.filter((u) => u.status !== 'Done');
+  const line = (u) => `• ${u.area ? u.area + ': ' : ''}${u.text}${u.followUp || u.followDept ? ` (follow-up: ${[u.followUp, u.followDept].filter(Boolean).join(', ')}${u.due ? ', by ' + fmtDate(u.due) : ''})` : ''}`;
+  const prog = today.filter((u) => u.kind !== 'Issue');
+  const txt = [`Radiology department readiness, ${fmtDate(t)}`,
+    `Must-have items ready: ${s0.mustDone} of ${s0.must} (${pct(s0.mustDone, s0.must)}%). Problems: ${s0.problem}.`, '',
+    `Progress today (${prog.length}):`, ...(prog.length ? prog.map(line) : ['• None recorded']), '',
+    `Open issues (${open.length}):`, ...(open.length ? open.map((u) => line(u) + (updOverdue(u) ? ' – OVERDUE' : '')) : ['• None']), '',
+    'Details: ' + location.origin].join('\n');
+  try {
+    if (navigator.share && matchMedia('(pointer:coarse)').matches) await navigator.share({ title: 'Radiology readiness update', text: txt });
+    else { await navigator.clipboard.writeText(txt); toast('Summary copied: paste it into WhatsApp or email'); }
+  } catch (e) { if (e?.name !== 'AbortError') { await navigator.clipboard?.writeText(txt).catch(() => {}); toast('Summary copied'); } }
+}

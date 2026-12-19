@@ -5,7 +5,7 @@ A mobile-friendly web app for checking whether the new radiology department is r
 ## What it does
 
 - **Overview**: go / not-yet verdict based on the 443 must-have items, progress per area, open problems.
-- **Checklist**: all 595 items (50 added from the relocation checklist sheet, IDs ending in -Rnn), searchable and filterable by domain, area, status and Must/Should. Tap an item to set its status (Not checked, Ready, Problem, Not needed), record who fixes a problem and by when, and add comments.
+- **Checklist**: all 606 items (50 added from the relocation checklist sheet, IDs ending in -Rnn), searchable and filterable by domain, area, status and Must/Should. Tap an item to set its status (Not checked, Ready, Problem, Not needed), record who fixes a problem and by when, and add comments.
 - **Problems**: everything marked Problem, plus must-have items still unchecked per area.
 - **Risks**: a colour-coded 5×5 risk matrix (impact × likelihood) of every open checklist item and team finding, plus the risk register of team findings. Each checklist item has a "possible risk if not met", an impact rating and a suggested department to follow up.
 - **Equipment & training**: register of machines with specifications, and a log of staff trained on each machine (date, hours, trainer, competency sign-off).
@@ -14,8 +14,9 @@ A mobile-friendly web app for checking whether the new radiology department is r
 - **PDF report**: one tap builds an A4 report (summary, effort, areas, risk matrix, findings, problems, equipment, training, policies, optional full checklist).
 - **Domains**: every item has a domain (Equipment function and QA, Radiation and MRI safety, IT, Emergency, Infection control, Patient safety, Medicines and supplies, Facilities, Staffing and training, Move). It is suggested from the item's category and wording, and admins can change it. Filter the checklist by domain; the Overview shows readiness by domain.
 - **Room card**: each area page opens on a Room tab with room details (number, location, size, shielding, power, air conditioning, gases, access), the machines with their make, model and serial, and accessory equipment.
+- **Daily updates**: big button on the Overview; record progress, issues, decisions and plans each day, with who follows up, the department, a due date and status (Open, In progress, Done). Overdue items are flagged, "Share today's summary" copies a WhatsApp-ready summary, and open issues go into the PDF.
 - **Adding rooms or areas** (admins): "+ Room or area" on the Overview adds a new area, empty or with a copy of another room's checklist. Admins can rename or remove an area from its page.
-- **OHAS standards**: paste the standards on the Standards page, link checklist items to them (from the standard, or with codes in Edit item), filter the checklist by standard, and see readiness per standard on the page and in the PDF.
+- **OHAS standards**: the 37 radiology measures SMCS.28.a to SMCS.32.k come built in (from "Questions related to the OHAS standards, revised 5"), with 325 checklist items linked. Admins can also paste more standards on the Standards page, link checklist items to them (from the standard, or with codes in Edit item), filter the checklist by standard, and see readiness per standard on the page and in the PDF.
 - **Area pages**: tap an area on the Overview to see its dated notes (Progress, Issue, Decision, Handover, General), its items and its full change history.
 - **Editing the checklist** (admins): edit any item's text, area, category, level, risk and department; add new items; delete items (kept in history and restorable from Checklist → Deleted items). Each item has a change history.
 - **Training attendees from the Duty rota**: staff names are copied from the Rota app's `staff` collection into `rt_staff` when an admin opens the app (or presses "Sync from Duty rota" on the Team page). The training form lets you tick several attendees at once.
@@ -50,6 +51,7 @@ Data in Firestore:
 - `rt_notes/{id}`: dated notes per area (kind, date, text, area, author)
 - `rt_rooms/{areaKey}`: room details per area
 - `rt_equipment` also holds accessories (`kind: 'Accessory'`, `qty`, `parent` machine)
+- `rt_updates/{id}`: daily updates (kind, date, text, area, followUp, followDept, due, status)
 - `rt_standards/{code}`: OHAS standards (code, title, chapter, text); items list their codes in `standards`
 - `rt_staff/{id}`: staff names copied from the Duty rota
 - `rt_areas/{areaKey}/comments/{id}`: older general comments per area (still shown on the area page)
@@ -64,4 +66,4 @@ Data in Firestore:
 2. `firebase deploy --only hosting:radiologytrack,firestore:rules`
 3. In Authentication → Settings → Authorized domains, make sure `radiologytrack.web.app` is listed (needed for Google sign-in).
 4. Sign in with the admin Google account.
-5. On the Overview page press **Load checklist** to import the 595 items from `public/data/seed.json` (including Dr Aymen's 17 Dec 2026 checks).
+5. On the Overview page press **Load checklist** to import the 606 items from `public/data/seed.json` (including Dr Aymen's 17 Dec 2026 checks).
