@@ -481,3 +481,7 @@ main { padding-bottom: calc(var(--nav-h) + var(--safe-b) + 40px); }
 .qa-btn.bad.on { background: var(--problem); border-color: var(--problem); color: #fff; }
 .qa-btn:disabled { opacity: .6; }
 .item:focus-visible { outline: 3px solid color-mix(in srgb, var(--brand-2) 50%, transparent); outline-offset: 2px; }
+.tag.std { background: color-mix(in srgb, #0ea5e9 14%, transparent); color: #0369a1; text-decoration: none; }
+@media (prefers-color-scheme: dark) { .tag.std { color: #7dd3fc; } }
+.page-head + .group-title { margin-top: 4px; }
+.dom-name { display: block; }

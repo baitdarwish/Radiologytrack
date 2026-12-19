@@ -43,7 +43,7 @@ const areaKey = (a) => a.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-
 const state = {
   user: null, profile: null,
   items: [], itemsLoaded: false, activity: [], users: [], findings: [], riskCell: null,
-  equipment: [], training: [], policies: [], rooms: [], seedVersion: null, eqTab: 'machines', polFilter: 'All',
+  equipment: [], training: [], policies: [], rooms: [], standards: [], seedVersion: null, eqTab: 'machines', polFilter: 'All',
   allItems: [], deletedItems: [], notes: [], staff: [], areaTab: 'room', showDeleted: false,
   filters: { q: '', area: 'All', status: 'All', level: 'All', risk: 'All', domain: 'All' },
   unsub: [], authMode: 'signin', menuOpen: false,
@@ -261,7 +261,8 @@ function startData() {
   sub('rt_staff', 'staff', (a, b) => (a.group || '').localeCompare(b.group || '') || (a.order ?? 999) - (b.order ?? 999) || (a.name || '').localeCompare(b.name || ''), ['team']);
   if (isAdmin()) setTimeout(() => syncRotaStaff(true), 3000);
   sub('rt_equipment', 'equipment', (a, b) => (a.order ?? 99) - (b.order ?? 99) || (a.name || '').localeCompare(b.name || ''), ['equipment', 'home']);
-  sub('rt_rooms', 'rooms', (a, b) => (a.area || '').localeCompare(b.area || ''), ['area', 'equipment']);
+  sub('rt_rooms', 'rooms', (a, b) => (a.area || '').localeCompare(b.area || ''), ['area', 'equipment', 'home', 'checklist']);
+  sub('rt_standards', 'standards', (a, b) => (a.order ?? 9999) - (b.order ?? 9999) || (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }), ['standards', 'home']);
   sub('rt_training', 'training', (a, b) => (b.date || '').localeCompare(a.date || ''), ['equipment', 'home']);
   sub('rt_policies', 'policies', (a, b) => (a.order ?? 999) - (b.order ?? 999) || (a.title || '').localeCompare(b.title || ''), ['policies', 'home']);
   state.unsub.push(onSnapshot(doc(db, 'rt_meta', 'seed'), (snap) => {
@@ -297,6 +298,7 @@ function navLinks() {
     ['risks', 'Risks', ICONS.shield],
     ['equipment', 'Equipment', ICONS.cpu],
     ['policies', 'Policies', ICONS.book],
+    ['standards', 'Standards', ICONS.shield],
     ['problems', 'Problems', ICONS.alert],
     ['activity', 'Activity', ICONS.clock],
   ];
@@ -388,6 +390,7 @@ function route(dataChanged = false) {
   else if (page === 'equipment') main.innerHTML = viewEquipment();
   else if (page === 'area') { main.innerHTML = viewArea(arg); bindArea(main, arg); }
   else if (page === 'policies') main.innerHTML = viewPolicies();
+  else if (page === 'standards') main.innerHTML = viewStandards();
   else { location.hash = '#/home'; return; }
   bindCommon(main);
   if (keepScroll) window.scrollTo(0, y); else if (!dataChanged) window.scrollTo(0, 0);
@@ -422,6 +425,9 @@ function bindCommon(root) {
   root.querySelectorAll('[data-tr]').forEach((el) => el.addEventListener('click', () => openTraining(el.dataset.tr)));
   $('#new-eq', root)?.addEventListener('click', () => openEquipment(null));
   root.querySelectorAll('[data-acc]').forEach((el) => el.addEventListener('click', () => openEquipment(el.dataset.acc)));
+  $('#add-area', root)?.addEventListener('click', openAreaCreator);
+  $('#new-std', root)?.addEventListener('click', openStandardsImport);
+  root.querySelectorAll('[data-std]').forEach((el) => el.addEventListener('click', () => openStandard(el.dataset.std)));
   $('#new-acc', root)?.addEventListener('click', () => openEquipment(null, { kind: 'Accessory' }));
   $('#new-pol', root)?.addEventListener('click', () => openPolicy(null));
   $('#new-tr', root)?.addEventListener('click', () => openTraining(null));
@@ -459,8 +465,11 @@ function stats(items) {
 function areas() {
   const m = new Map();
   for (const i of state.items) { if (!m.has(i.area)) m.set(i.area, []); m.get(i.area).push(i); }
+  customAreas().forEach((a) => { if (!m.has(a)) m.set(a, []); });
   return [...m.entries()];
 }
+const customAreas = () => state.rooms.filter((r) => r.custom && r.area && !r.removed).sort((a, b) => tsMs(a.createdAt) - tsMs(b.createdAt)).map((r) => r.area);
+const allAreaNames = (extra) => [...new Set([...state.allItems.map((i) => i.area), ...customAreas(), ...(extra ? [extra] : [])])];
 function bar(s) {
   const w = (n) => (s.total ? (100 * n) / s.total : 0);
   return `<div class="bar"><i class="r" style="width:${w(s.ready)}%"></i><i class="n" style="width:${w(s.na)}%"></i><i class="p" style="width:${w(s.problem)}%"></i></div>`;
@@ -497,7 +506,7 @@ function viewHome() {
     <div class="hero-actions"><button class="btn glass" id="pdf-btn">${ICONS.download} PDF report</button><button class="btn glass" id="csv-btn">CSV</button></div>
   </section>
   ${updateNotice()}
-  <div class="section-title">Areas</div>
+  <div class="section-title">Areas${isAdmin() ? '<button class="btn small" id="add-area" style="margin-left:auto">+ Room or area</button>' : ''}</div>
   <div class="grid areas">
     ${areas().map(([area, its]) => areaCard(area, its)).join('')}
   </div>
@@ -536,7 +545,7 @@ function itemRow(i) {
     <span class="dot"></span>
     <span class="body"><span class="title">${esc(i.item)}</span>
       <span class="sub"><span>${esc(i.id)}</span><span class="tag ${i.level === 'Must' ? 'must' : 'should'}">${esc(i.level)}</span>
-      <span class="tag dom" style="--dc:${domainColor(domainOf(i))}">${esc(domainOf(i))}</span><span class="tag status">${esc(i.status)}</span>${itemOpen(i) ? riskChip(itemScore(i)) : ''}${i.checked_by ? `<span>${esc(i.checked_by)} · ${esc(i.date_checked || '')}</span>` : ''}
+      <span class="tag dom" style="--dc:${domainColor(domainOf(i))}">${esc(domainOf(i))}</span>${(i.standards || []).map((c) => `<span class="tag std">${esc(c)}</span>`).join('')}<span class="tag status">${esc(i.status)}</span>${itemOpen(i) ? riskChip(itemScore(i)) : ''}${i.checked_by ? `<span>${esc(i.checked_by)} · ${esc(i.date_checked || '')}</span>` : ''}
       ${i.status === 'Problem' && i.fix_owner ? `<span>Fix: ${esc(i.fix_owner)}${i.fix_due ? ' by ' + esc(fmtDate(i.fix_due)) : ''}</span>` : ''}</span>
     </span>${canEdit() ? `<span class="qa">
       <button class="qa-btn ok ${i.status === 'Ready' ? 'on' : ''}" data-quick="Ready" data-qid="${esc(i.id)}" aria-label="${i.status === 'Ready' ? 'Undo ready' : 'Mark ready'}" title="${i.status === 'Ready' ? 'Ready (tap to undo)' : 'Mark ready'}">✓</button>
@@ -552,7 +561,8 @@ function filtered() {
     (f.level === 'All' || i.level === f.level) &&
     (f.risk === 'All' || (itemOpen(i) && band(itemScore(i)) === f.risk)) &&
     (!f.domain || f.domain === 'All' || domainOf(i) === f.domain) &&
-    (!q || `${i.id} ${i.item} ${i.expected} ${i.category} ${i.checked_by || ''} ${i.fix_owner || ''} ${i.risk || ''} ${i.dept || ''} ${domainOf(i)}`.toLowerCase().includes(q)));
+    (!f.std || f.std === 'All' || (f.std === 'None' ? !(i.standards || []).length : (i.standards || []).includes(f.std))) &&
+    (!q || `${i.id} ${i.item} ${i.expected} ${i.category} ${i.checked_by || ''} ${i.fix_owner || ''} ${i.risk || ''} ${i.dept || ''} ${domainOf(i)} ${(i.standards || []).join(' ')}`.toLowerCase().includes(q)));
 }
 
 function viewChecklist(main, keep) {
@@ -576,6 +586,7 @@ function viewChecklist(main, keep) {
       <div class="chips" id="status-chips">${['All', ...STATUSES].map((s) => `<button class="chip ${f.status === s ? 'on' : ''}" data-s="${esc(s)}">${esc(s)}</button>`).join('')}</div>
       <div class="filters-row">
         <select class="input" id="f-domain">${['All', ...DOMAINS].map((d) => `<option value="${esc(d)}" ${(f.domain || 'All') === d ? 'selected' : ''}>${d === 'All' ? 'All domains' : esc(d)}</option>`).join('')}</select>
+        ${state.standards.length ? `<select class="input" id="f-std"><option value="All">Any standard</option><option value="None" ${f.std === 'None' ? 'selected' : ''}>Not linked to a standard</option>${state.standards.map((x) => `<option value="${esc(x.code)}" ${f.std === x.code ? 'selected' : ''}>${esc(x.code)} · ${esc((x.title || '').slice(0, 50))}</option>`).join('')}</select>` : ''}
         <select class="input" id="f-area">${areaNames.map((a) => `<option value="${esc(a)}" ${f.area === a ? 'selected' : ''}>${a === 'All' ? 'All areas' : esc(a)}</option>`).join('')}</select>
         <select class="input" id="f-risk">${['All', ...BANDS].map((b) => `<option value="${b}" ${f.risk === b ? 'selected' : ''}>${b === 'All' ? 'Any risk level' : b + ' risk (open)'}</option>`).join('')}</select>
         <select class="input" id="f-level">${['All', 'Must', 'Should'].map((l) => `<option value="${l}" ${f.level === l ? 'selected' : ''}>${l === 'All' ? 'Must + Should' : l + ' only'}</option>`).join('')}</select>
@@ -592,6 +603,7 @@ function viewChecklist(main, keep) {
     $('#f-area').addEventListener('change', (e) => { f.area = e.target.value; drawList(); });
     $('#f-level').addEventListener('change', (e) => { f.level = e.target.value; drawList(); });
     $('#f-domain').addEventListener('change', (e) => { f.domain = e.target.value; drawList(); });
+    $('#f-std')?.addEventListener('change', (e) => { f.std = e.target.value; drawList(); });
     $('#f-risk').addEventListener('change', (e) => { f.risk = e.target.value; drawList(); });
     $('#f-area').addEventListener('change', () => drawAreaNotes());
   }
@@ -692,6 +704,7 @@ function openItem(id) {
       <button class="close" aria-label="Close">✕</button>
     </div>
     <div class="expected"><b>What ready looks like</b>${esc(it.expected)}</div>
+    ${(it.standards || []).length ? `<div class="meta-line" style="margin:-4px 0 10px">OHAS standards: ${it.standards.map((c) => `<a href="#/standards" data-std-link="${esc(c)}" class="tag std">${esc(c)}</a>`).join(' ')}</div>` : ''}
     ${it.risk ? `<div class="expected risk-box risk-${band(itemScore(it))}"><b>Possible risk if not met</b>${esc(it.risk)}</div>` : ''}
     <div class="risk-grid">
       <div class="field"><label for="imp">Impact</label><select class="input" id="imp" ${editable ? '' : 'disabled'}>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${itemImpact(it) === n ? 'selected' : ''}>${n} · ${IMPACT[n]}</option>`).join('')}</select></div>
@@ -1330,7 +1343,7 @@ function openEquipment(id, opts = {}) {
   if (id && !m) return;
   const v = m || { name: '', area: opts.area || 'Department-wide', modality: '', status: opts.kind === 'Accessory' ? 'To confirm' : 'Installed', kind: opts.kind || 'Machine', qty: 1 };
   if (isAcc(v)) return openAccessory(m, v);
-  const areas = [...new Set([...state.items.map((i) => i.area), v.area])];
+  const areas = allAreaNames(v.area);
   const tr = m ? trainingFor(m.id) : [];
   const root = sheetShell(m ? esc(m.name) : 'Add a machine', m ? esc([m.modality, m.area].filter(Boolean).join(' · ')) : 'Equipment register', `
     <div class="two">${fld('e-name', 'Name', v.name, { ph: 'e.g. CT scanner 1' })}${fld('e-mod', 'Modality', v.modality, { ph: 'e.g. CT' })}</div>
@@ -1602,6 +1615,11 @@ async function exportPdf() {
     table(['ID', 'Item', 'Area', 'Possible risk if not met', 'Follow up'], crit.map((i) => [i.id, i.item, i.area, i.risk || '', i.dept || '']), { columnStyles: { 0: { cellWidth: 16 }, 1: { cellWidth: 52 } } });
   }
 
+  if (state.standards.length) {
+    heading(`OHAS standards coverage (${state.standards.length})`);
+    table(['Code', 'Standard', 'Items linked', 'Ready', 'Problems', 'Readiness'], state.standards.map((x) => { const l = stdItems(x.code); const st = stats(l);
+      return [x.code, x.title || '', l.length, st.done, st.problem, l.length ? pct(st.done, st.total) + '%' : 'No items']; }), { columnStyles: { 0: { cellWidth: 20, fontStyle: 'bold' }, 1: { cellWidth: 80 } } });
+  }
   // Equipment
   heading(`Equipment register (${machinesList().length})`);
   if (machinesList().length) table(['Machine', 'Modality', 'Make / model', 'Serial', 'Installed', 'Status', 'Staff trained', 'Specifications'], machinesList().map((m) => [m.name, m.modality || '', [m.manufacturer, m.model].filter(Boolean).join(' '), m.serial || '', m.installDate ? fmtDate(m.installDate) : '', m.status || '', new Set(trainingFor(m.id).map((t) => (t.staff || '').toLowerCase())).size, m.specs || '']),
@@ -1682,12 +1700,14 @@ function openItemEditor(id, presetArea) {
   if (!isAdmin()) return;
   const it = id ? state.allItems.find((i) => i.id === id) : null;
   const v = it || { area: presetArea || areas()[0]?.[0] || 'Department-wide', category: '', level: 'Must', item: '', expected: '', risk: '', impact: 3, dept: '' };
-  const areaNames = [...new Set(state.allItems.map((i) => i.area))];
+  const areaNames = allAreaNames();
   const cats = [...new Set(state.allItems.map((i) => i.category))].sort();
   sheetShell(it ? `Edit ${esc(it.id)}` : 'Add a checklist item', it ? esc(it.area) : 'Checklist', `
     <div class="two"><div class="field"><label for="ie-area">Area</label><input class="input" id="ie-area" list="ie-areas" value="${esc(v.area)}"><datalist id="ie-areas">${areaNames.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
       <div class="field"><label for="ie-cat">Category</label><input class="input" id="ie-cat" list="ie-cats" value="${esc(v.category)}"><datalist id="ie-cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div></div>
     <div class="field"><label for="ie-dom">Domain <span class="meta-line">(suggested: ${esc(suggestDomain(v))})</span></label><select class="input" id="ie-dom">${DOMAINS.map((d) => `<option ${d === (it ? domainOf(it) : suggestDomain(v)) ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></div>
+    <div class="field"><label for="ie-std">OHAS standards (codes, separated by commas)</label><input class="input" id="ie-std" list="std-list" value="${esc((v.standards || []).join(', '))}" placeholder="${state.standards.length ? 'e.g. ' + esc(state.standards[0].code) : 'Add standards on the Standards page first, or type codes'}">
+      <datalist id="std-list">${state.standards.map((x) => `<option value="${esc(x.code)}">${esc(x.title || '')}</option>`).join('')}</datalist></div>
     <div class="two">${fld('ie-level', 'Level', v.level, { options: ['Must', 'Should'] })}
       <div class="field"><label for="ie-imp">Impact if not met</label><select class="input" id="ie-imp">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${Number(v.impact || 3) === n ? 'selected' : ''}>${n} · ${IMPACT[n]}</option>`).join('')}</select></div></div>
     ${fld('ie-item', 'Item', v.item, { textarea: true, ph: 'What has to be in place' })}
@@ -1698,15 +1718,17 @@ function openItemEditor(id, presetArea) {
   $('#ie-back')?.addEventListener('click', () => { closeSheet(); openItem(it.id); });
   $('#ie-save').addEventListener('click', async () => {
     const data = { area: val('ie-area'), category: val('ie-cat') || 'General', level: val('ie-level'), impact: Number($('#ie-imp').value),
-      item: val('ie-item'), expected: val('ie-exp') || '', risk: val('ie-risk') || '', dept: val('ie-dept'), domain: $('#ie-dom').value };
+      item: val('ie-item'), expected: val('ie-exp') || '', risk: val('ie-risk') || '', dept: val('ie-dept'), domain: $('#ie-dom').value,
+      standards: [...new Set(($('#ie-std').value || '').split(/[,;]+/).map((x) => x.trim()).filter(Boolean))] };
     if (!data.area || !data.item) { toast('Enter the area and the item'); return; }
     try {
       if (it) {
-        const labels = { area: 'area', category: 'category', level: 'level', impact: 'impact', item: 'item text', expected: '"what ready looks like"', risk: 'risk', dept: 'department', domain: 'domain' };
-        const before = { ...it, domain: domainOf(it) };
+        const labels = { area: 'area', category: 'category', level: 'level', impact: 'impact', item: 'item text', expected: '"what ready looks like"', risk: 'risk', dept: 'department', domain: 'domain', standards: 'standards' };
+        const before = { ...it, domain: domainOf(it), standards: (it.standards || []).join(', ') };
+        data.standards = data.standards.join(', ');
         const changed = Object.keys(data).filter((k) => String(data[k] ?? '') !== String(before[k] ?? ''));
         if (!changed.length) { toast('No changes'); return; }
-        await updateDoc(doc(db, 'rt_items', it.id), { ...data, updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+        await updateDoc(doc(db, 'rt_items', it.id), { ...data, standards: data.standards ? data.standards.split(', ') : [], updatedAt: serverTimestamp(), updatedBy: state.user.uid });
         const detail = changed.map((k) => (['item', 'expected', 'risk'].includes(k) ? labels[k] : `${labels[k]} from "${before[k] ?? ''}" to "${data[k] ?? ''}"`)).join('; ');
         await logActivity({ ...it, ...data }, `edited ${detail}`);
         toast('Item saved'); closeSheet(); openItem(it.id);
@@ -1744,7 +1766,7 @@ let areaLegacyUnsub = null; let areaLegacy = []; let areaLegacyKey = null;
 function viewArea(area) {
   const its = state.items.filter((i) => i.area === area);
   if (!state.itemsLoaded) return '<div class="boot" style="min-height:40vh"><div class="spinner"></div></div>';
-  if (!its.length && !state.notes.some((n) => n.area === area)) return `<div class="card empty">Area not found. <a href="#/home">Back to overview</a></div>`;
+  if (!its.length && !state.notes.some((n) => n.area === area) && !customAreas().includes(area)) return `<div class="card empty">Area not found. <a href="#/home">Back to overview</a></div>`;
   const a = stats(its);
   const ap = pct(a.mustDone, a.must);
   const notes = state.notes.filter((n) => n.area === area);
@@ -1760,7 +1782,8 @@ function viewArea(area) {
   const allNotes = [...notes, ...areaLegacy].sort((x, y) => (y.date || '').localeCompare(x.date || '') || tsMs(y.createdAt) - tsMs(x.createdAt));
   const tab = state.areaTab;
   return `
-  <a class="back-link" href="#/home">← Overview</a>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><a class="back-link" href="#/home">← Overview</a>
+    ${isAdmin() ? '<div style="display:flex;gap:6px"><button class="btn small" id="rename-area">Rename</button><button class="btn small danger" id="remove-area">Remove</button></div>' : ''}</div>
   <section class="area-hero">
     ${areaBadge(area)}
     <div class="grow"><h1>${esc(area)}</h1><p>${a.mustDone}/${a.must} must-haves ready · ${a.problem} problem${a.problem === 1 ? '' : 's'} · ${a.notChecked} to check</p>${bar(a)}</div>
@@ -1789,6 +1812,8 @@ function bindArea(main, area) {
   main.querySelectorAll('[data-note]').forEach((el) => el.addEventListener('click', () => openNote(el.dataset.note, area)));
   $('#area-add-item', main)?.addEventListener('click', () => openItemEditor(null, area));
   $('#edit-room', main)?.addEventListener('click', () => openRoom(area));
+  $('#rename-area', main)?.addEventListener('click', () => renameArea(area));
+  $('#remove-area', main)?.addEventListener('click', () => removeArea(area));
   $('#add-acc', main)?.addEventListener('click', () => openEquipment(null, { kind: 'Accessory', area }));
   $('#add-mach', main)?.addEventListener('click', () => openEquipment(null, { area }));
   main.querySelectorAll('[data-domain-area]').forEach((el) => el.addEventListener('click', () => { state.filters = { q: '', area, status: 'All', level: 'All', risk: 'All', domain: el.dataset.domainArea }; location.hash = '#/checklist'; }));
@@ -1989,7 +2014,7 @@ function openRoom(area) {
   });
 }
 function openAccessory(m, v) {
-  const areaNames = [...new Set([...state.items.map((i) => i.area), v.area])];
+  const areaNames = allAreaNames(v.area);
   const parents = machinesList().filter((x) => x.area === v.area);
   sheetShell(m ? esc(m.name) : 'Add accessory equipment', esc(v.area), `
     <div class="two">${fld('a-name', 'Name', v.name, { ph: 'e.g. Contrast injector' })}${fld('a-qty', 'Quantity', v.qty || 1, { type: 'number', step: 1 })}</div>
@@ -2038,4 +2063,233 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
   const row = e.target.closest?.('.item[role="button"]');
   if (row && e.target === row) { e.preventDefault(); row.click(); }
+});
+
+/* ---------- Adding, renaming and removing rooms / areas ---------- */
+const AREA_TYPES = ['CT', 'MRI', 'X-ray', 'Mobile X-ray', 'Fluoroscopy', 'Ultrasound', 'Mammography', 'Bone density (DEXA)', 'Interventional / angiography',
+  'Nuclear medicine', 'Reporting room', 'Reception / waiting area', 'Preparation / recovery', 'Store', 'Staff area', 'Other'];
+function areaPrefix(name) {
+  const m = AREA_STYLE.find(([re]) => re.test(name));
+  const num = (name.match(/\d+$/) || [''])[0];
+  let base = (m && /^[A-Z]{2}$/.test(m[1]) ? m[1] : name.replace(/[^A-Za-z ]/g, '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 3).toUpperCase() || 'AR') + num;
+  const used = new Set(state.allItems.map((i) => i.id.split('-')[0]));
+  const owner = (pre) => state.allItems.find((i) => i.id.startsWith(pre + '-'))?.area;
+  let pre = base; let k = 0;
+  while (used.has(pre) && owner(pre) !== name) pre = base + String.fromCharCode(65 + k++);
+  return pre;
+}
+function openAreaCreator() {
+  if (!isAdmin()) return;
+  const names = allAreaNames();
+  sheetShell('Add a room or area', 'Overview', `
+    ${fld('na-name', 'Name', '', { ph: 'e.g. X-ray room 4, Fluoroscopy room, Reporting room 2' })}
+    <div class="two">${fld('na-type', 'Type', 'Other', { options: AREA_TYPES })}${fld('na-room', 'Room number', '', { ph: 'e.g. G-118' })}</div>
+    ${fld('na-loc', 'Location', '', { ph: 'Floor, wing' })}
+    <div class="field"><label for="na-copy">Start its checklist from</label><select class="input" id="na-copy"><option value="">An empty checklist</option>${names.map((a) => `<option value="${esc(a)}">A copy of ${esc(a)} (${state.items.filter((i) => i.area === a).length} items)</option>`).join('')}</select>
+      <div class="meta-line" style="margin-top:4px">Copied items start as "Not checked". You can add, edit or delete items afterwards.</div></div>
+    <button class="btn primary" id="na-save">Add room or area</button>`);
+  $('#na-type').addEventListener('change', () => {
+    const t = $('#na-type').value; const cur = names.find((a) => a.toLowerCase().startsWith(t.toLowerCase().split(' ')[0].replace('x-ray', 'x-ray')));
+    if (cur && !$('#na-copy').value) $('#na-copy').value = cur;
+  });
+  $('#na-save').addEventListener('click', async () => {
+    const name = val('na-name');
+    if (!name) { toast('Give the room or area a name'); return; }
+    if (names.some((a) => a.toLowerCase() === name.toLowerCase())) { toast('An area with this name already exists'); return; }
+    const from = $('#na-copy').value;
+    const btn = $('#na-save'); btn.disabled = true; btn.textContent = 'Adding…';
+    try {
+      await setDoc(doc(db, 'rt_rooms', areaKey(name)), { area: name, custom: true, type: val('na-type'), roomNo: val('na-room'), location: val('na-loc'),
+        createdAt: serverTimestamp(), createdBy: displayName(), updatedAt: serverTimestamp(), updatedBy: state.user.uid, updatedByName: displayName() });
+      let n = 0;
+      if (from) {
+        const pre = areaPrefix(name);
+        const src = state.items.filter((i) => i.area === from);
+        const base = Math.max(0, ...state.allItems.map((i) => i.order ?? 0)) + 1;
+        for (let k = 0; k < src.length; k += 400) {
+          const b = writeBatch(db);
+          src.slice(k, k + 400).forEach((i, j) => {
+            const id = `${pre}-${String(k + j + 1).padStart(3, '0')}`;
+            const { id: _old, checked_by, date_checked, fix_owner, fix_due, likelihood, updatedAt, updatedBy, deleted, deletedAt, deletedBy, ...rest } = i;
+            b.set(doc(db, 'rt_items', id), { ...rest, area: name, status: 'Not checked', checked_by: null, date_checked: null, fix_owner: null, fix_due: null,
+              order: base + k + j, copiedFrom: i.id, createdBy: displayName(), updatedAt: serverTimestamp(), updatedBy: state.user.uid });
+            n++;
+          });
+          await b.commit();
+        }
+      }
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: name, text: `added the area ${name}${from ? ` with ${n} items copied from ${from}` : ''}`, at: serverTimestamp() });
+      closeSheet(); toast(`${name} added`);
+      state.areaTab = 'room';
+      location.hash = '#/area/' + encodeURIComponent(name);
+    } catch (e) { toast(friendlyError(e)); btn.disabled = false; btn.textContent = 'Add room or area'; }
+  });
+}
+async function renameArea(area) {
+  const name = (prompt(`New name for "${area}"`, area) || '').trim();
+  if (!name || name === area) return;
+  if (allAreaNames().some((a) => a.toLowerCase() === name.toLowerCase())) { toast('An area with this name already exists'); return; }
+  try {
+    const ops = [];
+    state.allItems.filter((i) => i.area === area).forEach((i) => ops.push(['u', doc(db, 'rt_items', i.id), { area: name, updatedAt: serverTimestamp(), updatedBy: state.user.uid }]));
+    state.equipment.filter((e) => e.area === area).forEach((e) => ops.push(['u', doc(db, 'rt_equipment', e.id), { area: name }]));
+    state.notes.filter((n) => n.area === area).forEach((n) => ops.push(['u', doc(db, 'rt_notes', n.id), { area: name }]));
+    const r = roomOf(area);
+    if (r) { const { id, ...rest } = r; ops.push(['s', doc(db, 'rt_rooms', areaKey(name)), { ...rest, area: name, renamedFrom: area }]); ops.push(['d', doc(db, 'rt_rooms', r.id)]); }
+    for (let k = 0; k < ops.length; k += 400) {
+      const b = writeBatch(db);
+      ops.slice(k, k + 400).forEach(([t, ref, d]) => (t === 'u' ? b.update(ref, d) : t === 's' ? b.set(ref, d) : b.delete(ref)));
+      await b.commit();
+    }
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: name, text: `renamed the area "${area}" to "${name}"`, at: serverTimestamp() });
+    toast('Area renamed'); location.hash = '#/area/' + encodeURIComponent(name);
+  } catch (e) { toast(friendlyError(e)); }
+}
+async function removeArea(area) {
+  const its = state.items.filter((i) => i.area === area);
+  const eq = state.equipment.filter((e) => e.area === area);
+  if (its.length || eq.length) { alert(`"${area}" still has ${its.length} checklist item(s) and ${eq.length} machine(s) or accessories.\n\nDelete or move them first (open each item and use Edit item), then remove the area.`); return; }
+  if (!confirm(`Remove the area "${area}"? Its notes and history stay in the records.`)) return;
+  try {
+    const r = roomOf(area);
+    if (r) await setDoc(doc(db, 'rt_rooms', r.id), { ...r, removed: true, custom: true, removedBy: displayName(), updatedAt: serverTimestamp() });
+    else await setDoc(doc(db, 'rt_rooms', areaKey(area)), { area, custom: true, removed: true, removedBy: displayName(), updatedAt: serverTimestamp() });
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area, text: `removed the area ${area}`, at: serverTimestamp() });
+    toast('Area removed'); location.hash = '#/home';
+  } catch (e) { toast(friendlyError(e)); }
+}
+
+/* ---------- OHAS standards ---------- */
+const stdItems = (code) => state.items.filter((i) => (i.standards || []).includes(code));
+function viewStandards() {
+  const list = state.standards;
+  const linked = state.items.filter((i) => (i.standards || []).length).length;
+  const head = `<div class="page-head"><div><h1>OHAS standards</h1><p>${list.length ? `${list.length} standards · ${linked} of ${state.items.length} checklist items linked` : 'Link checklist items to the accreditation standards they give evidence for'}</p></div>
+    ${isAdmin() ? '<button class="btn small primary" id="new-std">+ Add standards</button>' : ''}</div>`;
+  if (!list.length) return head + `<div class="card empty"><div class="big">📘</div><p>No standards added yet.</p>
+    <p class="meta-line">An admin can paste the OHAS radiology standards here (code, title and chapter, one per line). Each checklist item can then be linked to the standards it gives evidence for, and this page shows how ready the department is for each standard.</p></div>`;
+  const chapters = new Map();
+  list.forEach((x) => { const c = x.chapter || 'Standards'; if (!chapters.has(c)) chapters.set(c, []); chapters.get(c).push(x); });
+  return head + [...chapters.entries()].map(([c, xs]) => `<div class="group-title"><span>${esc(c)}</span><span>${xs.length}</span></div>
+    <div class="card dom-card">${xs.map((x) => { const l = stdItems(x.code); const st = stats(l);
+      return `<button class="dom-row" data-std="${esc(x.code)}" style="--dc:${l.length ? (st.problem ? 'var(--problem)' : st.done === st.total ? 'var(--ready)' : 'var(--brand-2)') : 'var(--pending)'}">
+      <span class="dom-dot"></span><span class="grow"><span class="dom-name">${esc(x.code)} · ${esc(x.title || '')}</span>${l.length ? bar(st) : '<span class="meta-line">No checklist items linked yet</span>'}</span>
+      <span class="dom-num"><b>${l.length ? pct(st.done, st.total) + '%' : '–'}</b><small>${st.done}/${st.total}${st.problem ? ` · <span class="warn-txt">${st.problem} problem${st.problem > 1 ? 's' : ''}</span>` : ''}</small></span></button>`; }).join('')}</div>`).join('');
+}
+function openStandard(code) {
+  const x = state.standards.find((s0) => s0.code === code);
+  if (!x) return;
+  const l = stdItems(code);
+  const root = sheetShell(`${esc(x.code)} · ${esc(x.title || '')}`, esc(x.chapter || 'OHAS standard'), `
+    ${x.text ? `<div class="expected"><b>Standard</b>${esc(x.text)}</div>` : ''}
+    ${isAdmin() ? `<div class="sheet-actions"><button class="btn small" id="std-link">🔗 Link checklist items</button><button class="btn small" id="std-edit">✏️ Edit</button><button class="btn small danger" id="std-del">Delete</button></div>` : ''}
+    <div class="section-title" style="margin-top:12px">Linked checklist items (${l.length})</div>
+    <div id="std-items">${l.length ? l.map(itemRow).join('') : '<div class="meta-line">No checklist item is linked to this standard yet.</div>'}</div>`);
+  root.querySelectorAll('#std-items [data-item]').forEach((el) => el.addEventListener('click', () => { closeSheet(); openItem(el.dataset.item); }));
+  $('#std-edit')?.addEventListener('click', () => openStandardEditor(x));
+  $('#std-del')?.addEventListener('click', async () => {
+    if (!confirm(`Delete standard ${x.code}? It is also removed from ${l.length} linked item(s).`)) return;
+    try {
+      const b = writeBatch(db);
+      l.forEach((i) => b.update(doc(db, 'rt_items', i.id), { standards: (i.standards || []).filter((c) => c !== code) }));
+      b.delete(doc(db, 'rt_standards', x.id));
+      await b.commit(); closeSheet(); toast('Standard deleted');
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  $('#std-link')?.addEventListener('click', () => openStandardLinker(x));
+}
+function openStandardEditor(x) {
+  sheetShell(`Edit ${esc(x.code)}`, 'OHAS standard', `
+    <div class="two">${fld('se-code', 'Code', x.code)}${fld('se-ch', 'Chapter', x.chapter)}</div>
+    ${fld('se-title', 'Title', x.title)}${fld('se-text', 'Standard text / measurable elements', x.text, { textarea: true })}
+    <button class="btn primary" id="se-save">Save</button>`);
+  $('#se-save').addEventListener('click', async () => {
+    try { await updateDoc(doc(db, 'rt_standards', x.id), { chapter: val('se-ch'), title: val('se-title'), text: $('#se-text').value.trim() }); toast('Saved'); openStandard(x.code); }
+    catch (e) { toast(friendlyError(e)); }
+  });
+}
+function openStandardLinker(x) {
+  const start = new Set(stdItems(x.code).map((i) => i.id));
+  const sel = new Set(start);
+  sheetShell(`Link items to ${esc(x.code)}`, esc(x.title || ''), `
+    <div class="search" style="margin-bottom:8px">${ICONS.search}<input class="input" id="sl-q" placeholder="Search checklist items…" autocomplete="off"></div>
+    <div class="meta-line" id="sl-count" style="margin-bottom:6px"></div>
+    <div class="picker" id="sl-list" style="max-height:50vh"></div>
+    <button class="btn primary" id="sl-save" style="margin-top:12px">Save links</button>`);
+  const draw = () => {
+    const q = $('#sl-q').value.trim().toLowerCase();
+    const rows = state.items.filter((i) => sel.has(i.id) || (q.length > 1 && `${i.id} ${i.item} ${i.area} ${i.category} ${domainOf(i)}`.toLowerCase().includes(q))).slice(0, 150);
+    $('#sl-list').innerHTML = rows.length ? rows.map((i) => `<label class="pk-item"><input type="checkbox" value="${esc(i.id)}" ${sel.has(i.id) ? 'checked' : ''}><span><b>${esc(i.id)}</b> ${esc(i.item)} <span class="meta-line">· ${esc(i.area)}</span></span></label>`).join('')
+      : '<div class="meta-line" style="padding:10px">Type at least two letters to find items, for example "fire", "PACS" or "lead".</div>';
+    $('#sl-count').textContent = `${sel.size} item${sel.size === 1 ? '' : 's'} linked`;
+  };
+  $('#sl-q').addEventListener('input', draw);
+  $('#sl-list').addEventListener('change', (e) => { const c = e.target; if (c.checked) sel.add(c.value); else sel.delete(c.value); $('#sl-count').textContent = `${sel.size} item${sel.size === 1 ? '' : 's'} linked`; });
+  draw();
+  $('#sl-save').addEventListener('click', async () => {
+    const add = [...sel].filter((id) => !start.has(id)); const rem = [...start].filter((id) => !sel.has(id));
+    if (!add.length && !rem.length) { openStandard(x.code); return; }
+    try {
+      const b = writeBatch(db);
+      add.forEach((id) => { const i = state.items.find((y) => y.id === id); b.update(doc(db, 'rt_items', id), { standards: [...new Set([...(i.standards || []), x.code])] }); });
+      rem.forEach((id) => { const i = state.items.find((y) => y.id === id); b.update(doc(db, 'rt_items', id), { standards: (i.standards || []).filter((c) => c !== x.code) }); });
+      await b.commit();
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `linked ${add.length} and unlinked ${rem.length} checklist item(s) for standard ${x.code}`, at: serverTimestamp() });
+      toast('Links saved');
+      setTimeout(() => openStandard(x.code), 300);
+    } catch (e) { toast(friendlyError(e)); }
+  });
+}
+function parseStandards(text) {
+  let chapter = '';
+  const out = [];
+  text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).forEach((line) => {
+    const parts = line.includes('\t') ? line.split('\t') : line.includes('|') ? line.split('|') : null;
+    if (parts) {
+      const [code, title, ch, txt] = parts.map((x) => x.trim());
+      if (code) out.push({ code, title: title || '', chapter: ch || chapter, text: txt || '' });
+      return;
+    }
+    const m = line.match(/^([A-Z]{1,6}[.\-\s]?\d+(?:[.\-]\d+)*[a-z]?)[\s:.\-–]+(.+)$/);
+    if (m) out.push({ code: m[1].replace(/\s/g, ''), title: m[2], chapter, text: '' });
+    else if (/^(chapter|section|domain)\b/i.test(line) || line.length < 70) chapter = line.replace(/^(chapter|section|domain)\s*:\s*/i, '').replace(/:$/, '');
+    else if (out.length) out[out.length - 1].text = (out[out.length - 1].text + ' ' + line).trim();
+  });
+  return out;
+}
+function openStandardsImport() {
+  sheetShell('Add OHAS standards', 'Paste one standard per line', `
+    <div class="meta-line" style="margin-bottom:8px">Paste from the OHAS manual or a spreadsheet. Each line can be <b>code | title | chapter | text</b> (or columns copied from Excel), or simply <b>code then title</b>, such as "RAD.3 Radiation safety program is implemented". A line without a code is taken as a chapter heading. Existing codes are updated.</div>
+    <textarea class="input" id="si-text" style="min-height:220px" placeholder="Chapter: Radiology services
+RAD.1 | Radiology services are planned and led by a qualified radiologist
+RAD.2 | A radiation safety program is implemented"></textarea>
+    <div class="meta-line" id="si-prev" style="margin:8px 0"></div>
+    <button class="btn primary" id="si-save" disabled>Add standards</button>`);
+  const upd = () => { const p = parseStandards($('#si-text').value); $('#si-prev').innerHTML = p.length ? `${p.length} standard(s) found: ${p.slice(0, 6).map((x) => `<b>${esc(x.code)}</b>`).join(', ')}${p.length > 6 ? '…' : ''}` : ''; $('#si-save').disabled = !p.length; };
+  $('#si-text').addEventListener('input', upd);
+  $('#si-save').addEventListener('click', async () => {
+    const p = parseStandards($('#si-text').value);
+    try {
+      const have = new Map(state.standards.map((x) => [x.code, x]));
+      for (let k = 0; k < p.length; k += 400) {
+        const b = writeBatch(db);
+        p.slice(k, k + 400).forEach((x, j) => {
+          const cur = have.get(x.code);
+          const { id: _id, ...old } = cur || {};
+          b.set(doc(db, 'rt_standards', cur ? cur.id : x.code.replace(/[\/\s]/g, '_')), { ...old, ...x, order: cur?.order ?? state.standards.length + k + j, updatedAt: serverTimestamp() });
+        });
+        await b.commit();
+      }
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `added or updated ${p.length} OHAS standard(s)`, at: serverTimestamp() });
+      closeSheet(); toast(`${p.length} standard(s) saved`);
+    } catch (e) { toast(friendlyError(e)); }
+  });
+}
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('[data-std-link]');
+  if (!a) return;
+  e.preventDefault();
+  const code = a.dataset.stdLink;
+  closeSheet(); location.hash = '#/standards';
+  setTimeout(() => openStandard(code), 250);
 });

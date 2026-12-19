@@ -162,6 +162,11 @@ service cloud.firestore {
       allow create, update: if rtEditor();
       allow delete: if rtAdmin();
     }
+    // OHAS accreditation standards that checklist items are linked to.
+    match /rt_standards/{sid} {
+      allow read: if rtViewer();
+      allow write: if rtAdmin();
+    }
     // Staff names copied from the Duty rota (used to pick training attendees).
     match /rt_staff/{sid} {
       allow read: if rtViewer();
