@@ -156,6 +156,12 @@ service cloud.firestore {
         || (rtEditor() && resource.data.uid == request.auth.uid && request.resource.data.uid == resource.data.uid);
       allow delete: if rtAdmin();
     }
+    // Room details per area (room number, size, shielding, power...).
+    match /rt_rooms/{rid} {
+      allow read: if rtViewer();
+      allow create, update: if rtEditor();
+      allow delete: if rtAdmin();
+    }
     // Staff names copied from the Duty rota (used to pick training attendees).
     match /rt_staff/{sid} {
       allow read: if rtViewer();

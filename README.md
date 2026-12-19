@@ -12,6 +12,8 @@ A mobile-friendly web app for checking whether the new radiology department is r
 - **Policies & guidelines**: required policies with status (Required, Drafting, Under review, Approved), owner, dates and a link to the document. Starts with 39 suggested policies.
 - **Preparation effort** on the Overview: checks done, staff trained, training hours, machines, policies approved.
 - **PDF report**: one tap builds an A4 report (summary, effort, areas, risk matrix, findings, problems, equipment, training, policies, optional full checklist).
+- **Domains**: every item has a domain (Equipment function and QA, Radiation and MRI safety, IT, Emergency, Infection control, Patient safety, Medicines and supplies, Facilities, Staffing and training, Move). It is suggested from the item's category and wording, and admins can change it. Filter the checklist by domain; the Overview shows readiness by domain.
+- **Room card**: each area page opens on a Room tab with room details (number, location, size, shielding, power, air conditioning, gases, access), the machines with their make, model and serial, and accessory equipment.
 - **Area pages**: tap an area on the Overview to see its dated notes (Progress, Issue, Decision, Handover, General), its items and its full change history.
 - **Editing the checklist** (admins): edit any item's text, area, category, level, risk and department; add new items; delete items (kept in history and restorable from Checklist → Deleted items). Each item has a change history.
 - **Training attendees from the Duty rota**: staff names are copied from the Rota app's `staff` collection into `rt_staff` when an admin opens the app (or presses "Sync from Duty rota" on the Team page). The training form lets you tick several attendees at once.
@@ -44,6 +46,8 @@ Data in Firestore:
 - `rt_items/{id}/comments/{commentId}`
 - `rt_risks/{id}` (+ `comments`): team findings in the risk register
 - `rt_notes/{id}`: dated notes per area (kind, date, text, area, author)
+- `rt_rooms/{areaKey}`: room details per area
+- `rt_equipment` also holds accessories (`kind: 'Accessory'`, `qty`, `parent` machine)
 - `rt_staff/{id}`: staff names copied from the Duty rota
 - `rt_areas/{areaKey}/comments/{id}`: older general comments per area (still shown on the area page)
 - `rt_equipment/{id}`, `rt_training/{id}`, `rt_policies/{id}`

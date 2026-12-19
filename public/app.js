@@ -43,9 +43,9 @@ const areaKey = (a) => a.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-
 const state = {
   user: null, profile: null,
   items: [], itemsLoaded: false, activity: [], users: [], findings: [], riskCell: null,
-  equipment: [], training: [], policies: [], seedVersion: null, eqTab: 'machines', polFilter: 'All',
-  allItems: [], deletedItems: [], notes: [], staff: [], areaTab: 'notes', showDeleted: false,
-  filters: { q: '', area: 'All', status: 'All', level: 'All', risk: 'All' },
+  equipment: [], training: [], policies: [], rooms: [], seedVersion: null, eqTab: 'machines', polFilter: 'All',
+  allItems: [], deletedItems: [], notes: [], staff: [], areaTab: 'room', showDeleted: false,
+  filters: { q: '', area: 'All', status: 'All', level: 'All', risk: 'All', domain: 'All' },
   unsub: [], authMode: 'signin', menuOpen: false,
 };
 
@@ -261,6 +261,7 @@ function startData() {
   sub('rt_staff', 'staff', (a, b) => (a.group || '').localeCompare(b.group || '') || (a.order ?? 999) - (b.order ?? 999) || (a.name || '').localeCompare(b.name || ''), ['team']);
   if (isAdmin()) setTimeout(() => syncRotaStaff(true), 3000);
   sub('rt_equipment', 'equipment', (a, b) => (a.order ?? 99) - (b.order ?? 99) || (a.name || '').localeCompare(b.name || ''), ['equipment', 'home']);
+  sub('rt_rooms', 'rooms', (a, b) => (a.area || '').localeCompare(b.area || ''), ['area', 'equipment']);
   sub('rt_training', 'training', (a, b) => (b.date || '').localeCompare(a.date || ''), ['equipment', 'home']);
   sub('rt_policies', 'policies', (a, b) => (a.order ?? 999) - (b.order ?? 999) || (a.title || '').localeCompare(b.title || ''), ['policies', 'home']);
   state.unsub.push(onSnapshot(doc(db, 'rt_meta', 'seed'), (snap) => {
@@ -399,7 +400,7 @@ function route(dataChanged = false) {
 function bindCommon(root) {
   root.querySelectorAll('[data-item]').forEach((el) => el.addEventListener('click', () => openItem(el.dataset.item)));
   root.querySelectorAll('[data-area]').forEach((el) => el.addEventListener('click', () => {
-    state.filters = { q: '', area: el.dataset.area, status: el.dataset.status || 'All', level: el.dataset.level || 'All', risk: 'All' };
+    state.filters = { q: '', area: el.dataset.area, status: el.dataset.status || 'All', level: el.dataset.level || 'All', risk: 'All', domain: 'All' };
     location.hash = '#/checklist';
   }));
   $('#import-btn', root)?.addEventListener('click', importSeed);
@@ -411,7 +412,8 @@ function bindCommon(root) {
   $('#show-deleted', root)?.addEventListener('click', () => { state.showDeleted = !state.showDeleted; route(); });
   $('#add-item', root)?.addEventListener('click', () => openItemEditor(null, state.filters.area !== 'All' ? state.filters.area : undefined));
   $('#sync-rota', root)?.addEventListener('click', () => { rotaSynced = false; syncRotaStaff(false); });
-  root.querySelectorAll('[data-qs]').forEach((el) => el.addEventListener('click', () => { state.filters = { q: '', area: 'All', status: el.dataset.qs, level: 'All', risk: 'All' }; }));
+  root.querySelectorAll('[data-domain]').forEach((el) => el.addEventListener('click', () => { state.filters = { q: '', area: 'All', status: 'All', level: 'All', risk: 'All', domain: el.dataset.domain }; location.hash = '#/checklist'; }));
+  root.querySelectorAll('[data-qs]').forEach((el) => el.addEventListener('click', () => { state.filters = { q: '', area: 'All', status: el.dataset.qs, level: 'All', risk: 'All', domain: 'All' }; }));
   root.querySelectorAll('[data-restore]').forEach((el) => el.addEventListener('click', () => restoreItem(el.dataset.restore)));
   $('#pdf-btn', root)?.addEventListener('click', exportPdf);
   $('#sync-btn', root)?.addEventListener('click', syncSeed);
@@ -419,6 +421,8 @@ function bindCommon(root) {
   root.querySelectorAll('[data-pol]').forEach((el) => el.addEventListener('click', () => openPolicy(el.dataset.pol)));
   root.querySelectorAll('[data-tr]').forEach((el) => el.addEventListener('click', () => openTraining(el.dataset.tr)));
   $('#new-eq', root)?.addEventListener('click', () => openEquipment(null));
+  root.querySelectorAll('[data-acc]').forEach((el) => el.addEventListener('click', () => openEquipment(el.dataset.acc)));
+  $('#new-acc', root)?.addEventListener('click', () => openEquipment(null, { kind: 'Accessory' }));
   $('#new-pol', root)?.addEventListener('click', () => openPolicy(null));
   $('#new-tr', root)?.addEventListener('click', () => openTraining(null));
   root.querySelectorAll('[data-eqtab]').forEach((el) => el.addEventListener('click', () => { state.eqTab = el.dataset.eqtab; route(true); }));
@@ -433,7 +437,7 @@ function bindCommon(root) {
     $('#cell-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }));
   root.querySelectorAll('[data-band]').forEach((el) => el.addEventListener('click', () => {
-    state.filters = { q: '', area: 'All', status: 'All', level: 'All', risk: el.dataset.band };
+    state.filters = { q: '', area: 'All', status: 'All', level: 'All', risk: el.dataset.band, domain: 'All' };
     location.hash = '#/checklist';
   }));
 }
@@ -497,6 +501,7 @@ function viewHome() {
   <div class="grid areas">
     ${areas().map(([area, its]) => areaCard(area, its)).join('')}
   </div>
+  ${domainSection()}
   ${recentProblems.length ? `<div class="section-title">Open problems</div>${recentProblems.map(itemRow).join('')}
     ${s.problem > 5 ? `<a class="btn small" href="#/problems">See all ${s.problem} problems</a>` : ''}` : ''}
   ${effortSection()}
@@ -531,7 +536,7 @@ function itemRow(i) {
     <span class="dot"></span>
     <span class="body"><span class="title">${esc(i.item)}</span>
       <span class="sub"><span>${esc(i.id)}</span><span class="tag ${i.level === 'Must' ? 'must' : 'should'}">${esc(i.level)}</span>
-      <span class="tag status">${esc(i.status)}</span>${itemOpen(i) ? riskChip(itemScore(i)) : ''}${i.checked_by ? `<span>${esc(i.checked_by)} · ${esc(i.date_checked || '')}</span>` : ''}
+      <span class="tag dom" style="--dc:${domainColor(domainOf(i))}">${esc(domainOf(i))}</span><span class="tag status">${esc(i.status)}</span>${itemOpen(i) ? riskChip(itemScore(i)) : ''}${i.checked_by ? `<span>${esc(i.checked_by)} · ${esc(i.date_checked || '')}</span>` : ''}
       ${i.status === 'Problem' && i.fix_owner ? `<span>Fix: ${esc(i.fix_owner)}${i.fix_due ? ' by ' + esc(fmtDate(i.fix_due)) : ''}</span>` : ''}</span>
     </span></button>`;
 }
@@ -544,7 +549,8 @@ function filtered() {
     (f.status === 'All' || i.status === f.status) &&
     (f.level === 'All' || i.level === f.level) &&
     (f.risk === 'All' || (itemOpen(i) && band(itemScore(i)) === f.risk)) &&
-    (!q || `${i.id} ${i.item} ${i.expected} ${i.category} ${i.checked_by || ''} ${i.fix_owner || ''} ${i.risk || ''} ${i.dept || ''}`.toLowerCase().includes(q)));
+    (!f.domain || f.domain === 'All' || domainOf(i) === f.domain) &&
+    (!q || `${i.id} ${i.item} ${i.expected} ${i.category} ${i.checked_by || ''} ${i.fix_owner || ''} ${i.risk || ''} ${i.dept || ''} ${domainOf(i)}`.toLowerCase().includes(q)));
 }
 
 function viewChecklist(main, keep) {
@@ -567,7 +573,8 @@ function viewChecklist(main, keep) {
       <div class="search">${ICONS.search}<input class="input" id="q" placeholder="Search items, IDs, names…" value="${esc(f.q)}" autocomplete="off"></div>
       <div class="chips" id="status-chips">${['All', ...STATUSES].map((s) => `<button class="chip ${f.status === s ? 'on' : ''}" data-s="${esc(s)}">${esc(s)}</button>`).join('')}</div>
       <div class="filters-row">
-        <select class="input" id="f-area">${areaNames.map((a) => `<option ${f.area === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+        <select class="input" id="f-domain">${['All', ...DOMAINS].map((d) => `<option value="${esc(d)}" ${(f.domain || 'All') === d ? 'selected' : ''}>${d === 'All' ? 'All domains' : esc(d)}</option>`).join('')}</select>
+        <select class="input" id="f-area">${areaNames.map((a) => `<option value="${esc(a)}" ${f.area === a ? 'selected' : ''}>${a === 'All' ? 'All areas' : esc(a)}</option>`).join('')}</select>
         <select class="input" id="f-risk">${['All', ...BANDS].map((b) => `<option value="${b}" ${f.risk === b ? 'selected' : ''}>${b === 'All' ? 'Any risk level' : b + ' risk (open)'}</option>`).join('')}</select>
         <select class="input" id="f-level">${['All', 'Must', 'Should'].map((l) => `<option value="${l}" ${f.level === l ? 'selected' : ''}>${l === 'All' ? 'Must + Should' : l + ' only'}</option>`).join('')}</select>
       </div>
@@ -582,6 +589,7 @@ function viewChecklist(main, keep) {
     });
     $('#f-area').addEventListener('change', (e) => { f.area = e.target.value; drawList(); });
     $('#f-level').addEventListener('change', (e) => { f.level = e.target.value; drawList(); });
+    $('#f-domain').addEventListener('change', (e) => { f.domain = e.target.value; drawList(); });
     $('#f-risk').addEventListener('change', (e) => { f.risk = e.target.value; drawList(); });
     $('#f-area').addEventListener('change', () => drawAreaNotes());
   }
@@ -676,7 +684,7 @@ function openItem(id) {
   <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(it.item)}">
     <div class="grab"></div>
     <div class="sheet-head">
-      <div><div class="meta-line">${esc(it.id)} · ${esc(it.area)} · ${esc(it.category)} <span class="tag ${it.level === 'Must' ? 'must' : 'should'}">${esc(it.level)}</span></div>
+      <div><div class="meta-line">${esc(it.id)} · ${esc(it.area)} · ${esc(it.category)} <span class="tag dom" style="--dc:${domainColor(domainOf(it))}">${esc(domainOf(it))}</span> <span class="tag ${it.level === 'Must' ? 'must' : 'should'}">${esc(it.level)}</span></div>
       <h2>${esc(it.item)}</h2>
       ${isAdmin() ? `<div class="sheet-actions"><button class="btn small" id="it-edit">✏️ Edit item</button><button class="btn small danger" id="it-del">Delete</button></div>` : ''}</div>
       <button class="close" aria-label="Close">✕</button>
@@ -815,9 +823,9 @@ async function importSeed() {
 }
 
 function exportCsv() {
-  const cols = ['id', 'area', 'category', 'level', 'item', 'expected', 'status', 'checked_by', 'date_checked', 'fix_owner', 'fix_due', 'risk', 'impact', 'likelihood', 'risk_score', 'risk_level', 'dept'];
+  const cols = ['id', 'domain', 'area', 'category', 'level', 'item', 'expected', 'status', 'checked_by', 'date_checked', 'fix_owner', 'fix_due', 'risk', 'impact', 'likelihood', 'risk_score', 'risk_level', 'dept'];
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const row = (i) => ({ ...i, impact: itemImpact(i), likelihood: itemLik(i), risk_score: itemOpen(i) ? itemScore(i) : '', risk_level: itemOpen(i) ? band(itemScore(i)) : 'Closed' });
+  const row = (i) => ({ ...i, domain: domainOf(i), impact: itemImpact(i), likelihood: itemLik(i), risk_score: itemOpen(i) ? itemScore(i) : '', risk_level: itemOpen(i) ? band(itemScore(i)) : 'Closed' });
   const csv = [cols.join(','), ...state.items.map((i) => { const r = row(i); return cols.map((c) => q(r[c])).join(','); })].join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
@@ -1115,7 +1123,7 @@ function paintAreaNotes(area) {
 }
 
 /* ---------- Shared seed updates ---------- */
-const SEED_VERSION = 2; // bump when data/seed.json gains new things for existing installs
+const SEED_VERSION = 3; // bump when data/seed.json gains new things for existing installs
 let openSheetRefresh = null;
 
 function openMore() {
@@ -1143,8 +1151,8 @@ function openMore() {
 
 function updateNotice() {
   if (!isAdmin() || state.seedVersion === null || state.seedVersion >= SEED_VERSION || !state.items.length) return '';
-  return `<div class="notice">New content is ready to add: the anaesthesia machine checklist item, the risk assessment (if not loaded yet),
-    the equipment register (11 machines) and 39 suggested policies. Nothing you entered is changed.
+  return `<div class="notice">New content is ready to add: a suggested list of accessory equipment for each room (injectors, detectors, coils, probes, monitors, lead aprons and more),
+    plus anything from earlier updates that is not loaded yet. Nothing you entered is changed.
     <div style="margin-top:8px"><button class="btn small primary" id="sync-btn">Add new content</button></div></div>`;
 }
 
@@ -1155,8 +1163,8 @@ async function seedExtras(seed, onlyMissing = false) {
   const b = writeBatch(db);
   (seed.equipment || []).forEach((e, n) => {
     if (onlyMissing && haveEq.has(e.eid)) return;
-    b.set(doc(db, 'rt_equipment', e.eid), { ...e, order: n, status: 'Installed', manufacturer: null, model: null, serial: null, installDate: null,
-      warrantyEnd: null, supplier: null, serviceContact: null, specs: '', notes: '', createdAt: serverTimestamp(), uid: state.user.uid });
+    b.set(doc(db, 'rt_equipment', e.eid), { order: n, status: 'Installed', kind: 'Machine', manufacturer: null, model: null, serial: null, installDate: null,
+      warrantyEnd: null, supplier: null, serviceContact: null, specs: '', notes: '', ...e, createdAt: serverTimestamp(), uid: state.user.uid });
     eq++;
   });
   (seed.policies || []).forEach((p, n) => {
@@ -1199,7 +1207,7 @@ async function syncSeed() {
     }
     const { eq, pol } = await seedExtras(seed, true);
     await setDoc(doc(db, 'rt_meta', 'seed'), { version: SEED_VERSION, at: serverTimestamp() });
-    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `added new content: ${newItems} checklist item(s), ${eq} machines, ${pol} policies`, at: serverTimestamp() });
+    await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `added new content: ${newItems} checklist item(s), ${eq} machines and accessories, ${pol} policies`, at: serverTimestamp() });
     toast('New content added');
   } catch (e) {
     toast(friendlyError(e));
@@ -1214,14 +1222,15 @@ function effortStats() {
   const people = new Set(state.training.map((t) => (t.staff || '').trim().toLowerCase()).filter(Boolean));
   const hours = state.training.reduce((a, t) => a + (Number(t.hours) || 0), 0);
   const competent = new Set(state.training.filter((t) => t.competent).map((t) => (t.staff || '').trim().toLowerCase()));
-  const machines = state.equipment.length;
-  const inUse = state.equipment.filter((e) => e.status === 'In clinical use').length;
+  const machines = machinesList().length;
+  const inUse = machinesList().filter((e) => e.status === 'In clinical use').length;
+  const accessories = accessoriesList().reduce((a, x) => a + (Number(x.qty) || 1), 0);
   const polApproved = state.policies.filter((p) => p.status === 'Approved').length;
   const polNeeded = state.policies.filter((p) => p.status !== 'Not needed').length;
   const fResolved = state.findings.filter((f) => f.status === 'Resolved').length;
   const machinesWithTraining = new Set(state.training.map((t) => t.equipmentId)).size;
   return { checked: checked.length, total: state.items.length, checkers: checkers.size, people: people.size, sessions: state.training.length, hours,
-    competent: competent.size, machines, inUse, machinesWithTraining, polApproved, polNeeded, fResolved, fTotal: state.findings.length };
+    competent: competent.size, machines, inUse, accessories, machinesWithTraining, polApproved, polNeeded, fResolved, fTotal: state.findings.length };
 }
 
 function effortSection() {
@@ -1231,13 +1240,17 @@ function effortSection() {
   <div class="grid kpis">
     ${tile('Checks done', e.checked, `of ${e.total} items · ${e.checkers} checker${e.checkers === 1 ? '' : 's'}`, '#/checklist')}
     ${tile('Staff trained', e.people, `${e.sessions} session${e.sessions === 1 ? '' : 's'} · ${Math.round(e.hours * 10) / 10} h`, '#/equipment')}
-    ${tile('Machines', e.machines, `${e.machinesWithTraining} with training · ${e.inUse} in use`, '#/equipment')}
+    ${tile('Machines', e.machines, `${e.machinesWithTraining} with training · ${e.inUse} in use · ${e.accessories} accessories`, '#/equipment')}
     ${tile('Policies approved', e.polApproved, `of ${e.polNeeded} needed`, '#/policies')}
   </div>`;
 }
 
 /* ---------- Equipment + training ---------- */
-const EQ_STATUSES = ['Installed', 'Commissioning', 'In clinical use', 'Out of service'];
+const EQ_STATUSES = ['To confirm', 'Not yet received', 'Installed', 'Commissioning', 'In clinical use', 'Out of service'];
+const isAcc = (e) => e.kind === 'Accessory';
+const machinesList = () => state.equipment.filter((e) => !isAcc(e));
+const accessoriesList = () => state.equipment.filter(isAcc);
+const eqStCls = (st) => (st === 'In clinical use' || st === 'Installed' ? 'st-Ready' : st === 'Out of service' || st === 'Not yet received' ? 'st-Problem' : 'st-Not-checked');
 const STAFF_ROLES = ['Radiographer', 'Radiologist', 'Sonographer', 'Nurse', 'Medical physicist', 'Biomedical engineer', 'Anaesthetist', 'Other'];
 const TRAINING_TYPES = ['Application training (supplier)', 'Super-user training', 'In-house training', 'Refresher', 'Emergency drill'];
 const trainingFor = (eid) => state.training.filter((t) => t.equipmentId === eid);
@@ -1252,11 +1265,18 @@ function areaReady(area) {
 function viewEquipment() {
   const tab = state.eqTab;
   const e = effortStats();
-  const head = `<div class="page-head"><div><h1>Equipment & training</h1><p>${e.machines} machines · ${e.people} staff trained in ${e.sessions} sessions</p></div>
-    ${canEdit() ? `<div style="display:flex;gap:8px">${tab === 'machines' ? '<button class="btn small primary" id="new-eq">+ Machine</button>' : ''}<button class="btn small ${tab === 'training' ? 'primary' : ''}" id="new-tr">+ Training</button></div>` : ''}</div>
-    <div class="chips" style="margin-bottom:12px"><button class="chip ${tab === 'machines' ? 'on' : ''}" data-eqtab="machines">Machines</button><button class="chip ${tab === 'training' ? 'on' : ''}" data-eqtab="training">Training log</button><button class="chip ${tab === 'staff' ? 'on' : ''}" data-eqtab="staff">By staff member</button></div>`;
+  const head = `<div class="page-head"><div><h1>Equipment & training</h1><p>${e.machines} machines · ${e.accessories} accessories · ${e.people} staff trained in ${e.sessions} sessions</p></div>
+    ${canEdit() ? `<div style="display:flex;gap:8px">${tab === 'machines' ? '<button class="btn small primary" id="new-eq">+ Machine</button>' : ''}${tab === 'accessories' ? '<button class="btn small primary" id="new-acc">+ Accessory</button>' : ''}<button class="btn small ${tab === 'training' ? 'primary' : ''}" id="new-tr">+ Training</button></div>` : ''}</div>
+    <div class="chips" style="margin-bottom:12px"><button class="chip ${tab === 'machines' ? 'on' : ''}" data-eqtab="machines">Machines</button><button class="chip ${tab === 'accessories' ? 'on' : ''}" data-eqtab="accessories">Accessories</button><button class="chip ${tab === 'training' ? 'on' : ''}" data-eqtab="training">Training log</button><button class="chip ${tab === 'staff' ? 'on' : ''}" data-eqtab="staff">By staff member</button></div>`;
   if (tab === 'training') {
     return head + (state.training.length ? `<div class="card">${state.training.map(trainingRow).join('')}</div>` : '<div class="card empty"><div class="big">🎓</div>No training recorded yet.</div>');
+  }
+  if (tab === 'accessories') {
+    const acc = accessoriesList();
+    const by = new Map(); acc.forEach((a) => { if (!by.has(a.area)) by.set(a.area, []); by.get(a.area).push(a); });
+    return head + (acc.length ? [...by.entries()].map(([ar, list]) => `<div class="group-title"><span>${esc(ar)}</span><a href="#/area/${encodeURIComponent(ar)}">Room card</a></div>
+      <div class="card" style="padding:4px 14px">${list.map(accRow).join('')}</div>`).join('')
+      : `<div class="card empty"><div class="big">🧰</div>No accessory equipment yet.${isAdmin() ? ' Use "Add new content" on the Overview page to add the suggested list.' : ''}</div>`);
   }
   if (tab === 'staff') {
     const by = new Map();
@@ -1268,12 +1288,12 @@ function viewEquipment() {
       <div class="small" style="text-align:right">${p.rows.length} session${p.rows.length > 1 ? 's' : ''}<br>${Math.round(p.rows.reduce((a, t) => a + (Number(t.hours) || 0), 0) * 10) / 10} h</div></div>`).join('')}</div>`
       : '<div class="card empty">No training recorded yet.</div>');
   }
-  return head + (state.equipment.length ? `<div class="grid areas">${state.equipment.map((m) => {
+  return head + (machinesList().length ? `<div class="grid areas">${machinesList().map((m) => {
     const tr = trainingFor(m.id);
     const ppl = new Set(tr.map((t) => (t.staff || '').toLowerCase())).size;
     const ready = areaReady(m.area);
     return `<button class="card area-card" data-eq="${esc(m.id)}">
-      <div class="top"><h3>${esc(m.name)}</h3><span class="tag status ${m.status === 'In clinical use' ? 'st-Ready' : m.status === 'Out of service' ? 'st-Problem' : 'st-Not-checked'}">${esc(m.status || 'Installed')}</span></div>
+      <div class="top"><h3>${esc(m.name)}</h3><span class="tag status ${eqStCls(m.status || 'Installed')}">${esc(m.status || 'Installed')}</span></div>
       <div class="meta"><span>${esc(m.modality || '')}</span>${m.manufacturer || m.model ? `<span>${esc([m.manufacturer, m.model].filter(Boolean).join(' '))}</span>` : '<span>Specs not entered</span>'}</div>
       <div class="meta"><span>🎓 ${ppl} staff trained</span>${ready !== null && m.area !== 'Department-wide' ? `<span>Area readiness ${ready}%</span>` : ''}</div>
     </button>`;
@@ -1303,15 +1323,17 @@ const fld = (id, label, val, opts = {}) => `<div class="field"><label for="${id}
     : `<input class="input" id="${id}" type="${opts.type || 'text'}" ${opts.list ? `list="${opts.list}"` : ''} value="${esc(val || '')}" ${canEdit() ? '' : 'disabled'} placeholder="${esc(opts.ph || '')}" ${opts.step ? `step="${opts.step}" min="0"` : ''}>`}</div>`;
 const val = (id) => { const v = $('#' + id)?.value?.trim(); return v ? v : null; };
 
-function openEquipment(id) {
+function openEquipment(id, opts = {}) {
   const m = id ? state.equipment.find((e) => e.id === id) : null;
   if (id && !m) return;
-  const v = m || { name: '', area: 'Department-wide', modality: '', status: 'Installed' };
+  const v = m || { name: '', area: opts.area || 'Department-wide', modality: '', status: opts.kind === 'Accessory' ? 'To confirm' : 'Installed', kind: opts.kind || 'Machine', qty: 1 };
+  if (isAcc(v)) return openAccessory(m, v);
   const areas = [...new Set([...state.items.map((i) => i.area), v.area])];
   const tr = m ? trainingFor(m.id) : [];
   const root = sheetShell(m ? esc(m.name) : 'Add a machine', m ? esc([m.modality, m.area].filter(Boolean).join(' · ')) : 'Equipment register', `
     <div class="two">${fld('e-name', 'Name', v.name, { ph: 'e.g. CT scanner 1' })}${fld('e-mod', 'Modality', v.modality, { ph: 'e.g. CT' })}</div>
     <div class="two">${fld('e-area', 'Checklist area', v.area, { options: areas })}${fld('e-status', 'Status', v.status || 'Installed', { options: EQ_STATUSES })}</div>
+    ${m ? (() => { const acc = accessoriesList().filter((a) => a.parent === m.id || (!a.parent && a.area === m.area)); return acc.length ? `<div class="field"><label>Accessory equipment</label><div class="card" style="padding:4px 14px">${acc.map(accRow).join('')}</div></div>` : ''; })() : ''}
     <div class="two">${fld('e-man', 'Manufacturer', v.manufacturer)}${fld('e-model', 'Model', v.model)}</div>
     <div class="two">${fld('e-serial', 'Serial number', v.serial)}${fld('e-asset', 'Asset number', v.asset)}</div>
     <div class="two">${fld('e-inst', 'Installation date', v.installDate, { type: 'date' })}${fld('e-warr', 'Warranty ends', v.warrantyEnd, { type: 'date' })}</div>
@@ -1323,16 +1345,17 @@ function openEquipment(id) {
       ${canEdit() ? '<button class="btn small" id="e-add-tr" style="margin-bottom:8px">+ Record training</button>' : ''}
       <div class="card" style="padding:4px 14px">${tr.length ? tr.map(trainingRow).join('') : '<div class="empty" style="padding:16px">No training recorded yet.</div>'}</div>` : ''}`);
   root.querySelectorAll('[data-tr]').forEach((el) => el.addEventListener('click', () => openTraining(el.dataset.tr)));
+  root.querySelectorAll('[data-acc]').forEach((el) => el.addEventListener('click', () => openEquipment(el.dataset.acc)));
   $('#e-add-tr')?.addEventListener('click', () => openTraining(null, m.id));
   $('#e-save')?.addEventListener('click', async () => {
-    const data = { name: val('e-name'), modality: val('e-mod'), area: val('e-area'), status: val('e-status'), manufacturer: val('e-man'), model: val('e-model'),
+    const data = { kind: 'Machine', name: val('e-name'), modality: val('e-mod'), area: val('e-area'), status: val('e-status'), manufacturer: val('e-man'), model: val('e-model'),
       serial: val('e-serial'), asset: val('e-asset'), installDate: val('e-inst'), warrantyEnd: val('e-warr'), supplier: val('e-sup'), serviceContact: val('e-svc'),
       specs: $('#e-specs').value.trim(), notes: $('#e-notes').value.trim(), updatedAt: serverTimestamp(), updatedBy: state.user.uid };
     if (!data.name) { toast('Give the machine a name'); return; }
     try {
       if (m) await updateDoc(doc(db, 'rt_equipment', m.id), data);
       else await addDoc(collection(db, 'rt_equipment'), { ...data, uid: state.user.uid, createdAt: serverTimestamp() });
-      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), text: `${m ? 'updated' : 'added'} machine: ${data.name}`, at: serverTimestamp() });
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: data.area, text: `${m ? 'updated' : 'added'} machine: ${data.name}`, at: serverTimestamp() });
       toast('Machine saved'); if (!m) closeSheet();
     } catch (e) { toast(friendlyError(e)); }
   });
@@ -1360,7 +1383,7 @@ function openTraining(id, presetEq) {
   const root = sheetShell(t ? 'Training record' : 'Record training', t ? `${esc(eqName(t.equipmentId))}` : 'Staff trained on a machine', `
     ${t ? fld('t-staff', 'Staff member', v.staff, { list: 'staff-list', ph: 'Full name' }) : picker}<datalist id="staff-list">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
     <div class="two">${fld('t-role', t ? 'Role' : 'Role (for all ticked)', v.role, { options: STAFF_ROLES })}
-      <div class="field"><label for="t-eq">Machine</label><select class="input" id="t-eq" ${canEdit() ? '' : 'disabled'}>${state.equipment.map((e) => `<option value="${esc(e.id)}" ${e.id === v.equipmentId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></div></div>
+      <div class="field"><label for="t-eq">Machine</label><select class="input" id="t-eq" ${canEdit() ? '' : 'disabled'}>${[...machinesList(), ...accessoriesList()].map((e) => `<option value="${esc(e.id)}" ${e.id === v.equipmentId ? 'selected' : ''}>${esc(e.name)}${isAcc(e) ? ' (' + esc(e.area) + ')' : ''}</option>`).join('')}</select></div></div>
     <div class="two">${fld('t-date', 'Date', v.date, { type: 'date' })}${fld('t-hours', 'Hours', v.hours, { type: 'number', step: '0.5' })}</div>
     <div class="two">${fld('t-type', 'Type', v.type, { options: TRAINING_TYPES })}${fld('t-trainer', 'Trainer', v.trainer, { ph: 'e.g. supplier application specialist' })}</div>
     <label class="check"><input type="checkbox" id="t-comp" ${v.competent ? 'checked' : ''} ${canEdit() ? '' : 'disabled'}> Competency signed off (can use the machine without supervision)</label>
@@ -1578,10 +1601,20 @@ async function exportPdf() {
   }
 
   // Equipment
-  heading(`Equipment register (${state.equipment.length})`);
-  if (state.equipment.length) table(['Machine', 'Modality', 'Make / model', 'Serial', 'Installed', 'Status', 'Staff trained', 'Specifications'], state.equipment.map((m) => [m.name, m.modality || '', [m.manufacturer, m.model].filter(Boolean).join(' '), m.serial || '', m.installDate ? fmtDate(m.installDate) : '', m.status || '', new Set(trainingFor(m.id).map((t) => (t.staff || '').toLowerCase())).size, m.specs || '']),
+  heading(`Equipment register (${machinesList().length})`);
+  if (machinesList().length) table(['Machine', 'Modality', 'Make / model', 'Serial', 'Installed', 'Status', 'Staff trained', 'Specifications'], machinesList().map((m) => [m.name, m.modality || '', [m.manufacturer, m.model].filter(Boolean).join(' '), m.serial || '', m.installDate ? fmtDate(m.installDate) : '', m.status || '', new Set(trainingFor(m.id).map((t) => (t.staff || '').toLowerCase())).size, m.specs || '']),
     { columnStyles: { 0: { fontStyle: 'bold', cellWidth: 24 }, 6: { halign: 'center' }, 7: { cellWidth: 42 } } });
   else para('No machines registered.');
+  if (accessoriesList().length) {
+    heading(`Accessory equipment (${e.accessories})`);
+    table(['Room', 'Accessory', 'Qty', 'Make / model', 'Serial', 'Status'], accessoriesList().map((a) => [a.area, a.name, a.qty || 1, [a.manufacturer, a.model].filter(Boolean).join(' '), a.serial || '', a.status || '']),
+      { columnStyles: { 0: { cellWidth: 30 }, 1: { cellWidth: 55 }, 2: { halign: 'center' } } });
+  }
+  const filledRooms = state.rooms.filter((r) => ROOM_FIELDS.some(([k]) => r[k]));
+  if (filledRooms.length) {
+    heading(`Room details (${filledRooms.length})`);
+    table(['Room', ...ROOM_FIELDS.slice(0, 6).map(([, l]) => l)], filledRooms.map((r) => [r.area, ...ROOM_FIELDS.slice(0, 6).map(([k]) => r[k] || '')]), { styles: { fontSize: 7.5 } });
+  }
 
   // Training
   heading(`Staff training log (${state.training.length} session${state.training.length === 1 ? '' : 's'})`);
@@ -1600,7 +1633,7 @@ async function exportPdf() {
     pdf.addPage(); y = 18;
     heading(`Appendix: full checklist (${state.items.length} items)`);
     const SC = { Ready: [22, 163, 74], Problem: [220, 38, 38], 'Not needed': [124, 58, 237], 'Not checked': [100, 116, 139] };
-    table(['ID', 'Area', 'Item', 'Level', 'Status', 'Checked', 'Risk'], state.items.map((i) => [i.id, i.area, i.item, i.level, i.status, [i.checked_by, i.date_checked].filter(Boolean).join(' · '), itemOpen(i) ? `${band(itemScore(i))} ${itemScore(i)}` : 'Closed']),
+    table(['ID', 'Area', 'Item', 'Level', 'Status', 'Checked', 'Risk'], state.items.map((i) => [i.id, `${i.area}\n${domainOf(i)}`, i.item, i.level, i.status, [i.checked_by, i.date_checked].filter(Boolean).join(' · '), itemOpen(i) ? `${band(itemScore(i))} ${itemScore(i)}` : 'Closed']),
       { styles: { fontSize: 7, cellPadding: 1.2 }, columnStyles: { 0: { cellWidth: 15 }, 1: { cellWidth: 24 }, 2: { cellWidth: 70 } },
         didParseCell: (d) => { if (d.section === 'body' && d.column.index === 4 && SC[d.cell.raw]) { d.cell.styles.textColor = SC[d.cell.raw]; d.cell.styles.fontStyle = 'bold'; } } });
   }
@@ -1652,6 +1685,7 @@ function openItemEditor(id, presetArea) {
   sheetShell(it ? `Edit ${esc(it.id)}` : 'Add a checklist item', it ? esc(it.area) : 'Checklist', `
     <div class="two"><div class="field"><label for="ie-area">Area</label><input class="input" id="ie-area" list="ie-areas" value="${esc(v.area)}"><datalist id="ie-areas">${areaNames.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
       <div class="field"><label for="ie-cat">Category</label><input class="input" id="ie-cat" list="ie-cats" value="${esc(v.category)}"><datalist id="ie-cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div></div>
+    <div class="field"><label for="ie-dom">Domain <span class="meta-line">(suggested: ${esc(suggestDomain(v))})</span></label><select class="input" id="ie-dom">${DOMAINS.map((d) => `<option ${d === (it ? domainOf(it) : suggestDomain(v)) ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></div>
     <div class="two">${fld('ie-level', 'Level', v.level, { options: ['Must', 'Should'] })}
       <div class="field"><label for="ie-imp">Impact if not met</label><select class="input" id="ie-imp">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${Number(v.impact || 3) === n ? 'selected' : ''}>${n} · ${IMPACT[n]}</option>`).join('')}</select></div></div>
     ${fld('ie-item', 'Item', v.item, { textarea: true, ph: 'What has to be in place' })}
@@ -1662,15 +1696,16 @@ function openItemEditor(id, presetArea) {
   $('#ie-back')?.addEventListener('click', () => { closeSheet(); openItem(it.id); });
   $('#ie-save').addEventListener('click', async () => {
     const data = { area: val('ie-area'), category: val('ie-cat') || 'General', level: val('ie-level'), impact: Number($('#ie-imp').value),
-      item: val('ie-item'), expected: val('ie-exp') || '', risk: val('ie-risk') || '', dept: val('ie-dept') };
+      item: val('ie-item'), expected: val('ie-exp') || '', risk: val('ie-risk') || '', dept: val('ie-dept'), domain: $('#ie-dom').value };
     if (!data.area || !data.item) { toast('Enter the area and the item'); return; }
     try {
       if (it) {
-        const labels = { area: 'area', category: 'category', level: 'level', impact: 'impact', item: 'item text', expected: '"what ready looks like"', risk: 'risk', dept: 'department' };
-        const changed = Object.keys(data).filter((k) => String(data[k] ?? '') !== String(it[k] ?? ''));
+        const labels = { area: 'area', category: 'category', level: 'level', impact: 'impact', item: 'item text', expected: '"what ready looks like"', risk: 'risk', dept: 'department', domain: 'domain' };
+        const before = { ...it, domain: domainOf(it) };
+        const changed = Object.keys(data).filter((k) => String(data[k] ?? '') !== String(before[k] ?? ''));
         if (!changed.length) { toast('No changes'); return; }
         await updateDoc(doc(db, 'rt_items', it.id), { ...data, updatedAt: serverTimestamp(), updatedBy: state.user.uid });
-        const detail = changed.map((k) => (['item', 'expected', 'risk'].includes(k) ? labels[k] : `${labels[k]} from "${it[k] ?? ''}" to "${data[k] ?? ''}"`)).join('; ');
+        const detail = changed.map((k) => (['item', 'expected', 'risk'].includes(k) ? labels[k] : `${labels[k]} from "${before[k] ?? ''}" to "${data[k] ?? ''}"`)).join('; ');
         await logActivity({ ...it, ...data }, `edited ${detail}`);
         toast('Item saved'); closeSheet(); openItem(it.id);
       } else {
@@ -1722,7 +1757,6 @@ function viewArea(area) {
   }
   const allNotes = [...notes, ...areaLegacy].sort((x, y) => (y.date || '').localeCompare(x.date || '') || tsMs(y.createdAt) - tsMs(x.createdAt));
   const tab = state.areaTab;
-  const eq = state.equipment.filter((m) => m.area === area);
   return `
   <a class="back-link" href="#/home">← Overview</a>
   <section class="area-hero">
@@ -1730,13 +1764,13 @@ function viewArea(area) {
     <div class="grow"><h1>${esc(area)}</h1><p>${a.mustDone}/${a.must} must-haves ready · ${a.problem} problem${a.problem === 1 ? '' : 's'} · ${a.notChecked} to check</p>${bar(a)}</div>
     <div class="ring small ${ap === 100 ? 'done' : ''}" style="--p:${ap}"><span>${ap}%</span></div>
   </section>
-  ${eq.length ? `<div class="chips" style="margin:10px 0">${eq.map((m) => `<button class="chip" data-eq="${esc(m.id)}">🖥️ ${esc(m.name)}${m.model ? ' · ' + esc(m.model) : ''}</button>`).join('')}</div>` : ''}
   <div class="tabs">
+    <button class="tab ${tab === 'room' ? 'on' : ''}" data-atab="room">Room</button>
     <button class="tab ${tab === 'notes' ? 'on' : ''}" data-atab="notes">Notes (${allNotes.length})</button>
     <button class="tab ${tab === 'items' ? 'on' : ''}" data-atab="items">Items (${its.length})</button>
     <button class="tab ${tab === 'history' ? 'on' : ''}" data-atab="history">History</button>
   </div>
-  ${tab === 'notes' ? `
+  ${tab === 'room' ? roomTab(area, its) : tab === 'notes' ? `
     ${canEdit() ? `<button class="btn primary block" id="add-note" style="margin-bottom:12px">+ Add a note for ${esc(area)}</button>` : ''}
     ${allNotes.length ? `<div class="timeline notes">${allNotes.map((n) => `<div class="note-card kind-${esc(n.kind || 'General')}" ${n.legacy ? '' : `data-note="${esc(n.id)}"`}>
       <div class="note-head"><span class="tag kind">${esc(n.kind || 'General')}</span><span class="meta-line">${n.date ? esc(fmtDate(n.date)) : esc(fmtTime(n.createdAt))} · ${esc(n.author || '')}${n.editedAt ? ' · edited' : ''}</span></div>
@@ -1752,7 +1786,11 @@ function bindArea(main, area) {
   $('#add-note', main)?.addEventListener('click', () => openNote(null, area));
   main.querySelectorAll('[data-note]').forEach((el) => el.addEventListener('click', () => openNote(el.dataset.note, area)));
   $('#area-add-item', main)?.addEventListener('click', () => openItemEditor(null, area));
-  $('#area-filter-link', main)?.addEventListener('click', () => { state.filters = { q: '', area, status: 'All', level: 'All', risk: 'All' }; });
+  $('#edit-room', main)?.addEventListener('click', () => openRoom(area));
+  $('#add-acc', main)?.addEventListener('click', () => openEquipment(null, { kind: 'Accessory', area }));
+  $('#add-mach', main)?.addEventListener('click', () => openEquipment(null, { area }));
+  main.querySelectorAll('[data-domain-area]').forEach((el) => el.addEventListener('click', () => { state.filters = { q: '', area, status: 'All', level: 'All', risk: 'All', domain: el.dataset.domainArea }; location.hash = '#/checklist'; }));
+  $('#area-filter-link', main)?.addEventListener('click', () => { state.filters = { q: '', area, status: 'All', level: 'All', risk: 'All', domain: 'All' }; });
   if (state.areaTab === 'history') loadAreaHistory(area);
 }
 async function loadAreaHistory(area) {
@@ -1832,3 +1870,148 @@ async function syncRotaStaff(silent) {
   }
 }
 const rotaNames = () => state.staff.filter((x) => x.active !== false);
+
+
+/* ---------- Domains ---------- */
+const DOMAINS = ['Equipment function and QA', 'Radiation and MRI safety', 'IT, PACS and communication', 'Emergency and resuscitation',
+  'Infection prevention and control', 'Patient safety and care', 'Medicines and supplies', 'Facilities and environment', 'Staffing and training', 'Move and service continuity'];
+const DOMAIN_COLORS = ['#0ea5e9', '#f59e0b', '#6366f1', '#ef4444', '#10b981', '#ec4899', '#8b5cf6', '#64748b', '#14b8a6', '#f97316'];
+const domainColor = (d) => DOMAIN_COLORS[Math.max(0, DOMAINS.indexOf(d))];
+const CAT_DOMAIN = {
+  'Function': 0, 'Safety and support': 0, 'Small equipment': 0,
+  'Radiation safety': 1, 'Magnet safety': 1, 'Licence and records': 1,
+  'Connectivity': 2, 'PACS, RIS and reading rooms': 2, 'Computers, phones and printing': 2,
+  'Checks and records': 3, 'On top of the trolley': 3, 'Drawer 1: medicines': 3, 'Drawer 2: airway': 3, 'Drawer 3: cannulas and supplies': 3,
+  'Drawer 4: fluids and bag-mask': 3, 'Oxygen and suction': 3, 'Fire and emergency': 3, 'If something fails': 3,
+  'Hand hygiene': 4, 'Protective equipment (PPE)': 4, 'Cleaning and linen': 4, 'Sharps, waste and spills': 4,
+  'Patient safety': 5, 'Patient care in imaging': 5, 'Comfort and dignity': 5,
+  'Medicines': 6, 'Small items': 6,
+  'Room': 7, 'Rooms and building': 7, 'Water and toilets': 7,
+  'Staff and training': 8,
+  'The move itself': 9, 'Service on move day': 9,
+};
+function suggestDomain(i) {
+  const t = `${i.item || ''} ${i.expected || ''}`.toLowerCase();
+  const c = i.category || '';
+  if (['Function', 'Safety and support', 'Room'].includes(c)) {
+    if (/\btrained\b|\btraining\b|competen/.test(t) && !/emergency stop/.test(t)) return DOMAINS[8];
+    if (/emergency trolley|crash|defib|oxygen|suction|resus/.test(t)) return DOMAINS[3];
+    if (/contrast|cannula|saline|consumable|spare parts/.test(t) && c !== 'Function') return DOMAINS[6];
+    if (/pacs|ris\b|worklist|dicom|network/.test(t)) return DOMAINS[2];
+    if (/dose|lead|shield|radiation|magnet|zone/.test(t)) return DOMAINS[1];
+  }
+  if (c in CAT_DOMAIN) return DOMAINS[CAT_DOMAIN[c]];
+  if (/infection|hygiene|clean|ppe|glove|mask|waste|sharps/.test(t)) return DOMAINS[4];
+  if (/pacs|network|phone|computer|printer/.test(t)) return DOMAINS[2];
+  if (/radiation|dose|lead|magnet/.test(t)) return DOMAINS[1];
+  if (/emergency|crash|oxygen|suction|fire/.test(t)) return DOMAINS[3];
+  if (/train|staff|rota/.test(t)) return DOMAINS[8];
+  if (/medicine|drug|stock|supplies/.test(t)) return DOMAINS[6];
+  if (/patient/.test(t)) return DOMAINS[5];
+  if (/room|door|air|power|water|light/.test(t)) return DOMAINS[7];
+  return DOMAINS[0];
+}
+const domainOf = (i) => (i.domain && DOMAINS.includes(i.domain) ? i.domain : suggestDomain(i));
+function domainSection() {
+  const rows = DOMAINS.map((d) => { const its = state.items.filter((i) => domainOf(i) === d); return [d, its, stats(its)]; }).filter(([, its]) => its.length);
+  return `<div class="section-title">Readiness by domain</div>
+  <div class="card dom-card">${rows.map(([d, its, st]) => `<button class="dom-row" data-domain="${esc(d)}" style="--dc:${domainColor(d)}">
+    <span class="dom-dot"></span><span class="grow"><span class="dom-name">${esc(d)}</span>${bar(st)}</span>
+    <span class="dom-num"><b>${pct(st.done, st.total)}%</b><small>${st.done}/${st.total}${st.problem ? ` · <span class="warn-txt">${st.problem} problem${st.problem > 1 ? 's' : ''}</span>` : ''}</small></span></button>`).join('')}</div>`;
+}
+
+/* ---------- Rooms + accessories ---------- */
+const ROOM_FIELDS = [
+  ['roomNo', 'Room number / name', 'e.g. G-114, CT Room 1'], ['location', 'Location', 'Floor, wing, nearest entrance'],
+  ['size', 'Room size', 'e.g. 6 × 7 m, control room 3 × 4 m'], ['shielding', 'Shielding / RF cage', 'e.g. 2 mm Pb walls, lead glass window, RF cage tested'],
+  ['power', 'Power and UPS', 'e.g. dedicated 3-phase supply, UPS 30 min, generator backup'], ['hvac', 'Air conditioning', 'e.g. 20–22 °C, 40–60% humidity, chiller'],
+  ['gases', 'Medical gases', 'e.g. oxygen, suction, medical air wall points'], ['access', 'Access', 'e.g. door 1.4 m wide, bed access, MR Zone IV'],
+  ['phone', 'Phone extension', ''], ['keyHolder', 'Key holder / room lead', ''],
+];
+const roomOf = (area) => state.rooms.find((r) => r.id === areaKey(area)) || null;
+function accRow(a) {
+  return `<div class="list-row" data-acc="${esc(a.id)}" style="cursor:pointer">
+    <div class="acc-ico">🧰</div>
+    <div class="grow"><div class="name">${esc(a.name)}${Number(a.qty) > 1 ? ` <span class="small">× ${esc(a.qty)}</span>` : ''}</div>
+    <div class="small">${esc([a.manufacturer, a.model].filter(Boolean).join(' ') || 'Make and model not entered')}${a.serial ? ' · S/N ' + esc(a.serial) : ''}</div></div>
+    <span class="tag status ${eqStCls(a.status)}" style="flex:none">${esc(a.status || 'To confirm')}</span></div>`;
+}
+function machineCard(m) {
+  const tr = trainingFor(m.id);
+  const ppl = new Set(tr.map((t) => (t.staff || '').toLowerCase())).size;
+  const specs = [['Make', m.manufacturer], ['Model', m.model], ['Serial', m.serial], ['Asset', m.asset], ['Installed', m.installDate && fmtDate(m.installDate)],
+    ['Warranty to', m.warrantyEnd && fmtDate(m.warrantyEnd)], ['Supplier', m.supplier], ['Service', m.serviceContact]].filter(([, v]) => v);
+  return `<button class="card mach-card" data-eq="${esc(m.id)}">
+    <div class="ac-top"><div class="mach-ico">🖥️</div><div class="ac-title"><h3>${esc(m.name)}</h3><div class="meta"><span>${esc(m.modality || '')}</span><span>🎓 ${ppl} trained</span></div></div>
+      <span class="tag status ${eqStCls(m.status || 'Installed')}">${esc(m.status || 'Installed')}</span></div>
+    ${specs.length ? `<dl class="kv">${specs.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : '<div class="meta-line" style="margin-top:8px">Make, model and serial not entered yet. Tap to add.</div>'}
+    ${m.specs ? `<div class="spec-text">${esc(m.specs)}</div>` : ''}
+  </button>`;
+}
+function roomTab(area, its) {
+  const r = roomOf(area) || {};
+  const filled = ROOM_FIELDS.filter(([k]) => r[k]);
+  const mach = machinesList().filter((m) => m.area === area);
+  const acc = accessoriesList().filter((a) => a.area === area);
+  const doms = DOMAINS.map((d) => [d, its.filter((i) => domainOf(i) === d)]).filter(([, l]) => l.length);
+  return `
+  <div class="card room-card">
+    <div class="rc-head"><h3>🚪 Room details</h3>${canEdit() ? '<button class="btn small" id="edit-room">✏️ Edit</button>' : ''}</div>
+    ${filled.length ? `<dl class="kv">${filled.map(([k, l]) => `<dt>${esc(l)}</dt><dd>${esc(r[k])}</dd>`).join('')}</dl>` : '<div class="meta-line">No room details yet. Add the room number, location, size, shielding, power, air conditioning, gases and access.</div>'}
+    ${r.notes ? `<div class="spec-text">${esc(r.notes)}</div>` : ''}
+    ${r.updatedByName ? `<div class="meta-line" style="margin-top:8px">Updated ${esc(fmtTime(r.updatedAt))} by ${esc(r.updatedByName)}</div>` : ''}
+  </div>
+  <div class="section-title">Machines (${mach.length})${canEdit() ? '<button class="btn small" id="add-mach" style="margin-left:auto">+ Machine</button>' : ''}</div>
+  ${mach.length ? `<div class="grid">${mach.map(machineCard).join('')}</div>` : '<div class="card empty" style="padding:20px">No machine registered in this area.</div>'}
+  <div class="section-title">Accessory equipment (${acc.reduce((s0, a) => s0 + (Number(a.qty) || 1), 0)})${canEdit() ? '<button class="btn small" id="add-acc" style="margin-left:auto">+ Accessory</button>' : ''}</div>
+  ${acc.length ? `<div class="card" style="padding:4px 14px">${acc.map(accRow).join('')}</div>` : `<div class="card empty" style="padding:20px">No accessory equipment recorded.${isAdmin() && state.seedVersion < SEED_VERSION ? ' Use "Add new content" on the Overview to load the suggested list.' : ''}</div>`}
+  ${doms.length ? `<div class="section-title">Checklist by domain</div><div class="card dom-card">${doms.map(([d, l]) => { const st = stats(l); return `<button class="dom-row" data-domain-area="${esc(d)}" style="--dc:${domainColor(d)}">
+    <span class="dom-dot"></span><span class="grow"><span class="dom-name">${esc(d)}</span>${bar(st)}</span><span class="dom-num"><b>${st.done}/${st.total}</b>${st.problem ? `<small class="warn-txt">${st.problem} problem${st.problem > 1 ? 's' : ''}</small>` : ''}</span></button>`; }).join('')}</div>` : ''}`;
+}
+function openRoom(area) {
+  const r = roomOf(area) || {};
+  sheetShell(`Room details`, esc(area), `
+    ${ROOM_FIELDS.map(([k, l, ph]) => fld('r-' + k, l, r[k], { ph })).join('')}
+    ${fld('r-notes', 'Other notes', r.notes, { textarea: true, ph: 'Anything else about the room' })}
+    ${canEdit() ? '<button class="btn primary" id="r-save">Save room details</button>' : ''}`);
+  $('#r-save')?.addEventListener('click', async () => {
+    const data = { area, notes: $('#r-notes').value.trim() };
+    ROOM_FIELDS.forEach(([k]) => { data[k] = val('r-' + k); });
+    const changed = [...ROOM_FIELDS.map(([k, l]) => [k, l]), ['notes', 'notes']].filter(([k]) => String(data[k] ?? '') !== String(r[k] ?? '')).map(([, l]) => l.toLowerCase());
+    if (!changed.length) { closeSheet(); return; }
+    try {
+      await setDoc(doc(db, 'rt_rooms', areaKey(area)), { ...data, updatedAt: serverTimestamp(), updatedBy: state.user.uid, updatedByName: displayName() });
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area, text: `updated room details for ${area}: ${changed.join(', ')}`, at: serverTimestamp() });
+      toast('Room details saved'); closeSheet();
+    } catch (e) { toast(friendlyError(e)); }
+  });
+}
+function openAccessory(m, v) {
+  const areaNames = [...new Set([...state.items.map((i) => i.area), v.area])];
+  const parents = machinesList().filter((x) => x.area === v.area);
+  sheetShell(m ? esc(m.name) : 'Add accessory equipment', esc(v.area), `
+    <div class="two">${fld('a-name', 'Name', v.name, { ph: 'e.g. Contrast injector' })}${fld('a-qty', 'Quantity', v.qty || 1, { type: 'number', step: 1 })}</div>
+    <div class="two">${fld('a-area', 'Room / area', v.area, { options: areaNames })}${fld('a-status', 'Status', v.status || 'To confirm', { options: EQ_STATUSES })}</div>
+    <div class="field"><label for="a-parent">Used with</label><select class="input" id="a-parent" ${canEdit() ? '' : 'disabled'}><option value="">The room in general</option>${parents.map((x) => `<option value="${esc(x.id)}" ${x.id === v.parent ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+    <div class="two">${fld('a-man', 'Manufacturer', v.manufacturer)}${fld('a-model', 'Model', v.model)}</div>
+    <div class="two">${fld('a-serial', 'Serial number', v.serial)}${fld('a-asset', 'Asset number', v.asset)}</div>
+    ${fld('a-specs', 'Specifications', v.specs, { textarea: true })}
+    ${fld('a-notes', 'Notes', v.notes, { textarea: true })}
+    ${canEdit() ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="a-save">${m ? 'Save' : 'Add accessory'}</button>${m && isAdmin() ? '<button class="btn danger" id="a-del">Delete</button>' : ''}</div>` : ''}`);
+  $('#a-save')?.addEventListener('click', async () => {
+    const data = { kind: 'Accessory', name: val('a-name'), qty: Number($('#a-qty').value) || 1, area: val('a-area'), status: val('a-status'), parent: $('#a-parent').value || null,
+      manufacturer: val('a-man'), model: val('a-model'), serial: val('a-serial'), asset: val('a-asset'), specs: $('#a-specs').value.trim(), notes: $('#a-notes').value.trim(),
+      updatedAt: serverTimestamp(), updatedBy: state.user.uid };
+    if (!data.name) { toast('Give the accessory a name'); return; }
+    try {
+      if (m) await updateDoc(doc(db, 'rt_equipment', m.id), data);
+      else await addDoc(collection(db, 'rt_equipment'), { ...data, order: 500, uid: state.user.uid, createdAt: serverTimestamp() });
+      await addDoc(collection(db, 'rt_activity'), { uid: state.user.uid, name: displayName(), area: data.area, text: `${m ? 'updated' : 'added'} accessory: ${data.name}${data.qty > 1 ? ' × ' + data.qty : ''} (${data.status})`, at: serverTimestamp() });
+      toast('Accessory saved'); closeSheet();
+    } catch (e) { toast(friendlyError(e)); }
+  });
+  $('#a-del')?.addEventListener('click', async () => {
+    if (!confirm(`Delete ${m.name}?`)) return;
+    try { await deleteDoc(doc(db, 'rt_equipment', m.id)); closeSheet(); toast('Accessory deleted'); } catch (e) { toast(friendlyError(e)); }
+  });
+}
