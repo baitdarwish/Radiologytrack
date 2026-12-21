@@ -4,6 +4,14 @@ A mobile-friendly web app for checking whether the new radiology department is r
 
 ## What it does
 
+Radiologytrack is a set of mini apps behind one login. The **Apps** page (the start page) shows what your login can open:
+
+- **Readiness checklist**: everything below.
+- **HICS assessment**: score the HICS team's relocation assessment sheets (starting with *SQH Domain 13 / 16 Radiology*). The page reads like the printed pack: sections A (before), B (during) and C (after) with each check's wording, triggers and risk estimates, then Met / Partial / Failed / Untested / N/A, evidence with initials, and comments for every check. Verified L × I, wave/time for live checks, findings and corrective actions, domain review, the Final Assessment Summary (completion = Met ÷ (Total − N/A)), and the final decision and sign-off. Stop-condition checks that are not met are listed at the top, and checks marked Met without evidence (or Partial/Failed without a comment) are flagged. "Print / PDF" prints it in the sheet's layout. The first time an editor opens a sheet, the marks already made on the PDF are loaded (blue = Met with that evidence, red = Partial with that comment). Sheets are defined in `public/hics-sheets.js`.
+- **Duty rota**: opens the Radiology Rota app (`ROTA_URL` in `public/firebase-config.js`) for logins that are rota members (`members/{uid}`, or an invitation for their email). People still waiting for Radiologytrack approval also see it there.
+
+### Readiness checklist
+
 - **Overview**: go / not-yet verdict based on the 443 must-have items, progress per area, open problems.
 - **Checklist**: all 606 items (50 added from the relocation checklist sheet, IDs ending in -Rnn), searchable and filterable by domain, area, status and Must/Should. Tap an item to set its status (Not checked, Ready, Problem, Not needed), record who fixes a problem and by when, and add comments.
 - **Problems**: everything marked Problem, plus must-have items still unchecked per area.
@@ -53,6 +61,7 @@ Data in Firestore:
 - `rt_equipment` also holds accessories (`kind: 'Accessory'`, `qty`, `parent` machine)
 - `rt_updates/{id}`: daily updates (kind, date, text, area, followUp, followDept, due, status)
 - `rt_standards/{code}`: OHAS standards (code, title, chapter, text); items list their codes in `standards`
+- `rt_hics/{sheetId}`: HICS sheet header, findings, review, summary and sign-off; `rt_hics/{sheetId}/checks/{checkId}`: status, evidence, initials, comments, verified L × I, wave
 - `rt_staff/{id}`: staff names copied from the Duty rota
 - `rt_areas/{areaKey}/comments/{id}`: older general comments per area (still shown on the area page)
 - `rt_equipment/{id}`, `rt_training/{id}`, `rt_policies/{id}`

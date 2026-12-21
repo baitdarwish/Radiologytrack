@@ -5,7 +5,8 @@ import {
   doc, getDoc, setDoc, updateDoc, addDoc, deleteDoc, collection, onSnapshot, query, orderBy, limit,
   serverTimestamp, writeBatch, getDocs, where,
 } from './fb.js';
-import { firebaseConfig, ADMIN_EMAIL } from './firebase-config.js';
+import { firebaseConfig, ADMIN_EMAIL, ROTA_URL } from './firebase-config.js';
+import { createHics } from './hics.js';
 
 /* ---------- Setup ---------- */
 const fbApp = initializeApp(firebaseConfig);
@@ -46,7 +47,7 @@ const state = {
   equipment: [], training: [], policies: [], rooms: [], standards: [], updates: [], updFilter: 'all', seedVersion: null, eqTab: 'machines', polFilter: 'All',
   allItems: [], deletedItems: [], notes: [], staff: [], areaTab: 'room', showDeleted: false,
   filters: { q: '', area: 'All', status: 'All', level: 'All', risk: 'All', domain: 'All' },
-  unsub: [], authMode: 'signin', menuOpen: false,
+  unsub: [], authMode: 'signin', menuOpen: false, rota: { checked: false, member: false },
 };
 
 /* ---------- Helpers ---------- */
@@ -59,6 +60,24 @@ const isAdmin = () => state.profile?.role === 'admin';
 const initials = (n) => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
 const displayName = () => state.profile?.name || state.user?.displayName || state.user?.email || 'Unknown';
+
+/* ---------- Mini apps ---------- */
+const hics = createHics({
+  db, state, esc, toast, canEdit, displayName, friendlyError, fmtTime,
+  fb: { doc, collection, onSnapshot, setDoc, writeBatch, serverTimestamp, addDoc },
+});
+// The Duty rota is its own app in the same Firebase project. A login can open it when it has a
+// rota membership: members/{uid}, or an invitation members/{email} that links on first rota sign-in.
+async function checkRotaAccess(user) {
+  state.rota = { checked: false, member: false };
+  try {
+    if ((await getDoc(doc(db, 'members', user.uid))).exists()) state.rota.member = true;
+    else if (user.email && user.emailVerified && (await getDoc(doc(db, 'members', user.email.toLowerCase()))).exists()) state.rota.member = true;
+  } catch (e) { /* no rota access */ }
+  state.rota.checked = true;
+  if (!state.profile || !ACTIVE.includes(state.profile.role)) { if (state.user === user && state.profile) renderPending(); }
+  else if (currentRoute().page === 'apps') route(true);
+}
 
 function nowStamp() {
   const d = new Date();
@@ -111,6 +130,9 @@ const ICONS = {
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>',
+  clipboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 11l2 2 4-4M9 17h6"/></svg>',
+  calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h2M14 14h2M8 18h2"/></svg>',
   download: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v3h16v-3"/></svg>',
 };
 
@@ -183,7 +205,8 @@ function renderPending() {
     <h1>${disabled ? 'Access removed' : 'Waiting for approval'}</h1>
     <p class="sub">${disabled
       ? 'An admin has removed your access. Contact the department admin if this is a mistake.'
-      : `Thanks, ${esc(displayName())}. Your account (${esc(state.user.email)}) has been created. An admin needs to approve it before you can see the readiness data. This page updates by itself once you are approved.`}</p>
+      : `Thanks, ${esc(displayName())}. Your account (${esc(state.user.email)}) has been created. An admin needs to approve it before you can see the readiness data and the HICS assessment. This page updates by itself once you are approved.`}</p>
+    ${state.rota.member ? `<div class="apps-grid single" style="margin:0 0 14px">${rotaTile()}</div>` : ''}
     <button class="btn block" id="out">Sign out</button>
   </div></div>`;
   $('#out').addEventListener('click', () => signOut(auth));
@@ -208,7 +231,8 @@ onAuthStateChanged(auth, (user) => {
   state.user = user;
   state.profile = null;
   state.items = []; state.itemsLoaded = false; state.activity = []; state.users = [];
-  if (!user) { localStorage.removeItem('rt_last'); renderAuth(); return; }
+  if (!user) { localStorage.removeItem('rt_last'); state.rota = { checked: false, member: false }; renderAuth(); return; }
+  checkRotaAccess(user);
   // Show the app frame straight away using the last known profile, while data loads.
   const cached = JSON.parse(localStorage.getItem('rt_last') || 'null');
   let started = false;
@@ -267,6 +291,9 @@ function startData() {
   sub('rt_standards', 'standards', (a, b) => (a.order ?? 9999) - (b.order ?? 9999) || (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }), ['standards', 'home']);
   sub('rt_training', 'training', (a, b) => (b.date || '').localeCompare(a.date || ''), ['equipment', 'home']);
   sub('rt_policies', 'policies', (a, b) => (a.order ?? 999) - (b.order ?? 999) || (a.title || '').localeCompare(b.title || ''), ['policies', 'home']);
+  hics.stopList();
+  hics.watchList(() => { const pg = currentRoute(); if (pg.page === 'apps' || (pg.page === 'hics' && !pg.arg)) route(true); });
+  state.unsub.push(() => hics.stopList());
   state.unsub.push(onSnapshot(doc(db, 'rt_meta', 'seed'), (snap) => {
     state.seedVersion = snap.data()?.version || 0;
     if (currentRoute().page === 'home') route(true);
@@ -289,13 +316,15 @@ function startData() {
 function currentRoute() {
   const h = location.hash.replace(/^#\/?/, '');
   const [page, ...rest] = h.split('/');
-  return { page: page || 'home', arg: decodeURIComponent(rest.join('/') || '') };
+  return { page: page || 'apps', arg: decodeURIComponent(rest.join('/') || '') };
 }
 window.addEventListener('hashchange', () => route());
 
 function navLinks() {
   const items = [
+    ['apps', 'Apps', ICONS.grid],
     ['home', 'Overview', ICONS.home],
+    ['hics', 'HICS', ICONS.clipboard],
     ['updates', 'Updates', ICONS.news],
     ['checklist', 'Checklist', ICONS.list],
     ['risks', 'Risks', ICONS.shield],
@@ -345,6 +374,7 @@ function toggleMenu(ev) {
   m.className = 'menu';
   m.innerHTML = `
     <div class="who"><b>${esc(displayName())}</b><small>${esc(state.user.email)}</small><small>${ROLES[state.profile.role]}</small></div>
+    <button data-act="apps">All apps</button>
     <button data-act="name">Change display name</button>
     <button data-act="pdf">Export PDF report</button>
     <button data-act="csv">Export checklist (CSV)</button>
@@ -355,6 +385,7 @@ function toggleMenu(ev) {
     if (!act) return;
     m.remove();
     if (act === 'out') signOut(auth);
+    if (act === 'apps') location.hash = '#/apps';
     if (act === 'csv') exportCsv();
     if (act === 'pdf') exportPdf();
     if (act === 'name') {
@@ -376,15 +407,20 @@ function route(dataChanged = false) {
   renderShell();
   const { page, arg } = currentRoute();
   const navPage = page === 'area' ? 'home' : page;
+  if (page !== 'hics' || !arg) hics.unmount();
   document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.page === navPage
     || (a.dataset.page === 'more' && !navLinks().slice(0, 4).some(([k]) => k === navPage))));
   const main = $('#main');
   const key = page + '|' + arg;
   // Keep scroll + search focus when only data changed on the checklist page.
   const keepScroll = dataChanged && key === lastRouteKey;
+  // The HICS sheet updates itself field by field, so a data change elsewhere must not redraw it.
+  if (page === 'hics' && arg && keepScroll) return;
   const y = window.scrollY;
   lastRouteKey = key;
-  if (page === 'home') main.innerHTML = viewHome();
+  if (page === 'apps') main.innerHTML = viewApps();
+  else if (page === 'hics') { if (arg) hics.mount(main, arg); else main.innerHTML = hics.viewList(); }
+  else if (page === 'home') main.innerHTML = viewHome();
   else if (page === 'checklist') { viewChecklist(main, keepScroll); }
   else if (page === 'problems') main.innerHTML = viewProblems();
   else if (page === 'activity') main.innerHTML = viewActivity();
@@ -395,7 +431,7 @@ function route(dataChanged = false) {
   else if (page === 'policies') main.innerHTML = viewPolicies();
   else if (page === 'standards') main.innerHTML = viewStandards();
   else if (page === 'updates') main.innerHTML = viewUpdates();
-  else { location.hash = '#/home'; return; }
+  else { location.hash = '#/apps'; return; }
   bindCommon(main);
   if (keepScroll) window.scrollTo(0, y); else if (!dataChanged) window.scrollTo(0, 0);
   if (page !== 'checklist' || !keepScroll) {
@@ -487,6 +523,36 @@ function bar(s) {
 }
 
 /* ---------- Views ---------- */
+/* ---------- Apps (mini apps inside Radiologytrack) ---------- */
+function rotaTile() {
+  return `<a class="app-tile rota" href="${esc(ROTA_URL)}" target="_blank" rel="noopener">
+    <span class="app-ic">${ICONS.calendar}</span>
+    <span class="app-body"><b>Duty rota</b><small>Monthly postings, shifts, leave and swap requests. Opens the Radiology Rota app; sign in there with this same account.</small></span>
+    <span class="app-go">Open ↗</span></a>`;
+}
+function viewApps() {
+  const s = state.itemsLoaded && state.items.length ? stats(state.items) : null;
+  const hm = hics.sheetMeta[hics.sheets[0].id];
+  const hc = hm?.counts;
+  return `
+  <div class="page-head"><div><h1>Apps</h1><p>Everything your login can open</p></div></div>
+  <div class="apps-grid">
+    <a class="app-tile ready" href="#/home">
+      <span class="app-ic">${ICONS.list}</span>
+      <span class="app-body"><b>Readiness checklist</b><small>Rooms, equipment, policies, risks and daily updates for opening the new department.</small>
+        ${s ? `<span class="bar"><span style="width:${pct(s.mustDone, s.must)}%"></span></span><small>${s.mustDone} of ${s.must} must-have items ready</small>` : ''}</span>
+      <span class="app-go">Open</span></a>
+    <a class="app-tile hics" href="#/hics">
+      <span class="app-ic">${ICONS.clipboard}</span>
+      <span class="app-body"><b>HICS assessment</b><small>Score the HICS team's relocation assessment sheets with status, evidence and comments.</small>
+        ${hc ? `<span class="bar"><span style="width:${hc.pct || 0}%"></span></span><small>${hc.Met} of ${hc.total - hc['N/A']} checks met · ${hc.pct ?? 0}% complete</small>` : ''}</span>
+      <span class="app-go">Open</span></a>
+    ${state.rota.member ? rotaTile() : `<div class="app-tile off">
+      <span class="app-ic">${ICONS.calendar}</span>
+      <span class="app-body"><b>Duty rota</b><small>${state.rota.checked ? 'This login is not on the Duty rota yet. Ask a rota supervisor to add your email on the rota Staff page.' : 'Checking your rota access…'}</small></span></div>`}
+  </div>`;
+}
+
 function viewHome() {
   if (!state.itemsLoaded) return '<div class="boot" style="min-height:40vh"><div class="spinner"></div></div>';
   if (!state.items.length) {
