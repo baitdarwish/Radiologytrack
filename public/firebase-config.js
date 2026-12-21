@@ -12,3 +12,7 @@ export const firebaseConfig = {
 
 // The account that is the Radiologytrack admin (must match firestore.rules).
 export const ADMIN_EMAIL = 'baitdarwish@gmail.com';
+
+// The Duty rota app (same Firebase project, its own Hosting site). Shown on the Apps page to
+// logins that are members of the rota.
+export const ROTA_URL = 'https://radiology-rota-om.web.app';
